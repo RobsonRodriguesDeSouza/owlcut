@@ -81,3 +81,14 @@ def test_exports_are_visible_in_finder(tmp_path, monkeypatch):
     exports.publish("clips", "quick:q", "Q", 1_790_000_000, [(src, "a.mp4")])
     assert os.stat(dest).st_ino != os.stat(src).st_ino and not os.stat(dest).st_flags & stat.UF_HIDDEN
     assert dest.read_bytes() == b"clip"
+
+
+def test_titles_with_slashes_stay_one_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("OWLCUT_OUTPUT_DIR", str(tmp_path / "out"))
+    assert exports.export_name("02 - Jason was fixing the house before pickup Luci/.mp4") == "02 - Jason was fixing the house before pickup Luci.mp4"
+    assert exports.export_name("03 - a/b\\c: d?.MP4") == "03 - a b c d.mp4"
+    assert exports.export_name("no extension") == "no extension"
+    src = tmp_path / "c.mp4"
+    src.write_bytes(b"clip")
+    folder = exports.publish("clips", "quick:x", "Quick clips — T", 1_790_000_000, [(src, "02 - pickup Luci/.mp4")])
+    assert sorted(p.name for p in folder.iterdir() if not p.name.startswith(".")) == ["02 - pickup Luci.mp4"]

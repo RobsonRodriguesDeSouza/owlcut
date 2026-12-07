@@ -143,6 +143,15 @@ def _place(src: Path, dest: Path) -> bool:
         return False
 
 
+def export_name(name: str) -> str:
+    """File name for the export folder. The name usually comes from a clip title, which may contain '/' or '\\'
+    — those are not folders: 'pickup Luci/.mp4' must stay one file, 'pickup Luci.mp4'."""
+    stem, dot, ext = str(name).rpartition(".")
+    if not dot or not re.fullmatch(r"[A-Za-z0-9]{1,5}", ext):
+        stem, ext = str(name), ""
+    return safe_name(stem, 90) + (f".{ext.lower()}" if ext else "")
+
+
 def publish(kind: str, key: str, name: str, created_at: Optional[float],
             files: Iterable[tuple[Path, str]]) -> Optional[Path]:
     """Mirror ``files`` (source path, file name in the export folder) into the production's folder.
@@ -150,7 +159,7 @@ def publish(kind: str, key: str, name: str, created_at: Optional[float],
     Nothing is created until there is at least one file to export.
     """
     try:
-        items = [(Path(s), safe_name(Path(n).stem, 90) + Path(n).suffix.lower()) for s, n in files]
+        items = [(Path(s), export_name(n)) for s, n in files]
         items = [(s, n) for s, n in items if s.is_file() and s.stat().st_size > 0]
         if not items:
             return None

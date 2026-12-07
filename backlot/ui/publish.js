@@ -14,7 +14,7 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add("on");
   clearTimeout(toast._h);
-  toast._h = setTimeout(() => t.classList.remove("on"), 1800);
+  toast._h = setTimeout(() => t.classList.remove("on"), Math.min(6000, 1800 + msg.length * 40));   // long hints stay longer
 }
 
 function ago(epoch) {

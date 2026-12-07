@@ -208,10 +208,29 @@ def _access_token() -> str:
         return d["access_token"]
 
 
+RETRY_WAITS = (2, 5)   # seconds before the 2nd and 3rd try when the connection drops
+
+
+def _retry(call):
+    """Run an HTTP call, trying again when the connection drops or times out (TikTok sometimes
+    closes it without answering). Other errors and HTTP answers go straight through."""
+    import requests
+    transient = (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
+    for wait in (*RETRY_WAITS, None):
+        try:
+            return call()
+        except transient as e:
+            if wait is None:
+                raise TikTokError("The connection to TikTok dropped and didn't come back after 3 tries. "
+                                  "Check your internet and send again.") from e
+            time.sleep(wait)
+
+
 def _api(method: str, path: str, **kw) -> dict[str, Any]:
-    r = _http().request(method, f"{API}{path}", timeout=60,
-                        headers={"Authorization": f"Bearer {_access_token()}",
-                                 "Content-Type": "application/json; charset=UTF-8"}, **kw)
+    token = _access_token()
+    r = _retry(lambda: _http().request(method, f"{API}{path}", timeout=60,
+                                       headers={"Authorization": f"Bearer {token}",
+                                                "Content-Type": "application/json; charset=UTF-8"}, **kw))
     try:
         data = r.json()
     except ValueError:
@@ -288,9 +307,9 @@ def upload_to_inbox(video: Path) -> dict[str, Any]:
             end = size - 1 if i == count - 1 else start + chunk - 1
             f.seek(start)
             body = f.read(end - start + 1)
-            r = http.put(url, data=body, timeout=600, headers={
-                "Content-Type": "video/mp4", "Content-Length": str(len(body)),
-                "Content-Range": f"bytes {start}-{end}/{size}"})
+            headers = {"Content-Type": "video/mp4", "Content-Length": str(len(body)),
+                       "Content-Range": f"bytes {start}-{end}/{size}"}
+            r = _retry(lambda: http.put(url, data=body, timeout=600, headers=headers))
             if r.status_code not in (200, 201, 206):
                 raise TikTokError(f"Upload to TikTok failed (HTTP {r.status_code}).")
     return {"publish_id": pid}

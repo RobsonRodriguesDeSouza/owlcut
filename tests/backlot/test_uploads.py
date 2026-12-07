@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 import subprocess
 
 import pytest
@@ -16,6 +17,7 @@ HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 def roots(tmp_path, monkeypatch):
     monkeypatch.setattr(uploads, "UPLOAD_DIR", tmp_path / "uploads")
     monkeypatch.setattr(uploads, "PROJECTS_DIR", tmp_path / "projects")
+    monkeypatch.setattr(uploads, "find_local", lambda *a: None)
     return tmp_path
 
 
@@ -96,6 +98,21 @@ def test_garbage_file_is_rejected(roots):
     uploads.append(uid, 0, [b"junk"])
     with pytest.raises(ValueError):
         uploads.finish(uid)
+
+
+@pytest.mark.skipif(not HAS_FFMPEG or sys.platform != "darwin", reason="needs ffmpeg and APFS")
+def test_file_already_on_the_mac_is_cloned_not_copied(roots, monkeypatch):
+    original = roots / "mine.mp4"
+    data = _tiny_video(original)
+    monkeypatch.setattr(uploads, "find_local", lambda name, size, mod=None: original)
+    # no room for a copy: the clone must not need any
+    monkeypatch.setattr(uploads.shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(1, 1, 0))
+    up = uploads.start("mine.mp4", len(data), 123)
+    assert up["received"] == len(data)              # nothing left to send
+    assert uploads.finish(up["id"])["status"] == "ready"
+    uploads.claim_to(up["id"], roots / "qc", "source")
+    (roots / "qc" / "source.mp4").unlink()          # the clip's copy goes after rendering…
+    assert original.read_bytes() == data            # …the user's file stays
 
 
 def test_prompt_for_local_file_skips_download():

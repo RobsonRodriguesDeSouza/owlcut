@@ -46,13 +46,14 @@
 
   <dialog class="post-dlg" id="postDlg" aria-labelledby="pdTitle">
     <div class="pd-in">
-      <div class="pd-media"><video id="pdVideo" controls playsinline preload="metadata"></video></div>
+      <div class="pd-media"><video id="pdVideo" controls playsinline preload="metadata"></video><div id="pdCaps" class="pd-caps" hidden></div></div>
       <div class="pd-body">
         <div class="pd-top">
           <div><h2 id="pdTitle"></h2><p class="help" id="pdSub"></p></div>
           <button class="btn small" type="button" id="pdClose" aria-label="Close">✕</button>
         </div>
         <div class="seg compact pub-tabs" id="pdTabs" role="radiogroup" aria-label="Social network"></div>
+        <section class="pd-hooks" id="pdHooks" aria-label="Hook ideas"></section>
         <div class="pub-fields" id="pdFields"></div>
         <div class="pub-actions" id="pdActions"></div>
         <p class="help pd-how" id="pdHow"></p>

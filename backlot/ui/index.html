@@ -21,7 +21,6 @@
     </div>
   </header>
 
-  <div class="start-row" id="startRow"></div>
   <section id="inprog" hidden>
     <div class="lib-section-head">
       <h2>In progress</h2>
@@ -58,7 +57,14 @@
       </div>
     </form>
   </dialog>
-  <div class="jobs-strip" id="jobs" aria-label="Recently finished productions"></div>
+  <section class="pl" id="prods" hidden>
+    <div class="lib-section-head">
+      <h2>Clips</h2>
+      <span class="count" id="prodsCount"></span>
+    </div>
+    <div class="pl-list" id="prodsList" role="list"></div>
+    <p class="form-error" id="prodsError" role="alert"></p>
+  </section>
 
   <div class="lib-section-head">
     <h2>Projects</h2>

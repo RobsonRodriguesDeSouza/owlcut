@@ -24,6 +24,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from backlot.state import PROJECTS_DIR, REPO_ROOT, list_projects, load_board_state, summarize_project
 from backlot import clipper
@@ -451,7 +452,7 @@ def create_app() -> FastAPI:
     async def api_upload_start(request: Request) -> dict:
         _same_origin(request)
         body = await request.json() or {}
-        return await asyncio.to_thread(_upload_call, uploads.start, body.get("name"), body.get("size"))
+        return await asyncio.to_thread(_upload_call, uploads.start, body.get("name"), body.get("size"), body.get("modified"))
 
     @app.get("/api/uploads/{uid}")
     async def api_upload_status(uid: str) -> dict:
@@ -571,6 +572,31 @@ def create_app() -> FastAPI:
     async def api_quick_list() -> list:
         return await asyncio.to_thread(quickclips.list_all)
 
+    @app.post("/api/quickclips/preview")
+    async def api_quickclips_preview(request: Request) -> Response:
+        """A still of how a clip will look with these settings (nothing is saved)."""
+        import base64
+        _same_origin(request)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Invalid body.")
+        image = None
+        raw = body.get("image")
+        if isinstance(raw, str) and raw.startswith("data:image/"):
+            if len(raw) > 12_000_000:
+                raise HTTPException(status_code=413, detail="The frame is too big.")
+            try:
+                image = base64.b64decode(raw.split(",", 1)[1], validate=False)
+            except (ValueError, IndexError):
+                image = None
+        elif body.get("video_id"):
+            image = await asyncio.to_thread(quickclips.youtube_thumb, str(body["video_id"]))
+        try:
+            jpg = await asyncio.to_thread(quickclips.preview_jpg, body, image, str(body.get("hook_text") or ""))
+        except RuntimeError as e:
+            raise HTTPException(status_code=500, detail=str(e))
+        return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
     @app.post("/api/quickclips")
     async def api_quick_create(request: Request) -> dict:
         _same_origin(request)
@@ -613,7 +639,9 @@ def create_app() -> FastAPI:
         path = await asyncio.to_thread(_quick_call, quickclips.bundle_zip, qid)
         # the same clips also land in Documents/OwlCutVideos (re-created if that folder was removed)
         await asyncio.to_thread(quickclips.export, qid)
-        return FileResponse(path, media_type="application/zip", filename=f"{qid}.zip")
+        # the zip is only for this download: removed once it has been sent
+        return FileResponse(path, media_type="application/zip", filename=f"{qid}.zip",
+                            background=BackgroundTask(shutil.rmtree, path.parent, ignore_errors=True))
 
     def _folder_info(folder: Path) -> dict:
         try:
@@ -630,6 +658,22 @@ def create_app() -> FastAPI:
             subprocess.Popen(["open", str(target)])
             return {"opened": True}
         return {"opened": False, "folder": str(target)}
+
+    @app.get("/api/library/productions")
+    async def api_library_productions() -> list:
+        return await asyncio.to_thread(lambda: library.productions(jobs.list()))
+
+    @app.post("/api/rankings/{rid}/save")
+    async def api_ranking_save(rid: str, request: Request) -> dict:
+        _same_origin(request)
+        try:
+            await asyncio.to_thread(ranking.video_path, rid)
+        except (KeyError, ValueError, FileNotFoundError, OSError):
+            raise HTTPException(status_code=404, detail="This ranking has no video yet.")
+        folder = await asyncio.to_thread(ranking.export, rid)
+        if not folder:
+            raise HTTPException(status_code=500, detail="Couldn't save the ranking to OwlCutVideos.")
+        return _folder_info(folder)
 
     @app.get("/api/quickclips/{qid}/saved")
     async def api_quick_saved(qid: str) -> dict:
@@ -759,6 +803,49 @@ def create_app() -> FastAPI:
     async def api_saved_thumb(path: str) -> FileResponse:
         p = await asyncio.to_thread(_lib_call, library.thumb, path)
         return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "max-age=86400"})
+
+    @app.post("/api/saved/remove-captions")
+    async def api_saved_remove_captions(request: Request) -> dict:
+        _same_origin(request)
+        body = await request.json()
+        return await asyncio.to_thread(_lib_call, library.remove_captions, (body or {}).get("path"))
+
+    @app.post("/api/saved/hook-ideas")
+    async def api_saved_hook_ideas(request: Request) -> dict:
+        _same_origin(request)
+        body = await request.json() or {}
+        return await asyncio.to_thread(_lib_call, library.hook_ideas, body.get("path"), bool(body.get("fresh")),
+                                     str(body.get("engine") or "auto"), str(body.get("model") or ""))
+
+    @app.get("/api/saved/hook-engines")
+    async def api_saved_hook_engines() -> dict:
+        from backlot import hook_ideas
+        return await asyncio.to_thread(hook_ideas.engines)
+
+    @app.post("/api/saved/set-hook")
+    async def api_saved_set_hook(request: Request) -> dict:
+        _same_origin(request)
+        body = await request.json() or {}
+        return await asyncio.to_thread(_lib_call, library.set_hook, body.get("path"), str(body.get("text") or ""),
+                                     body.get("look") if isinstance(body.get("look"), dict) else None)
+
+    @app.post("/api/saved/hook-preview")
+    async def api_saved_hook_preview(request: Request) -> Response:
+        _same_origin(request)
+        body = await request.json() or {}
+        jpg = await asyncio.to_thread(_lib_call, library.hook_preview, body.get("path"), str(body.get("text") or ""),
+                                      body.get("look") if isinstance(body.get("look"), dict) else None)
+        return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/saved/post-defaults")
+    async def api_saved_post_defaults() -> dict:
+        return await asyncio.to_thread(library.post_defaults)
+
+    @app.put("/api/saved/post-defaults")
+    async def api_saved_post_defaults_save(request: Request) -> dict:
+        _same_origin(request)
+        body = await request.json()
+        return await asyncio.to_thread(_lib_call, library.save_post_defaults, body if isinstance(body, dict) else {})
 
     @app.get("/api/saved/post")
     async def api_saved_post(path: str) -> dict:
@@ -995,7 +1082,7 @@ def create_app() -> FastAPI:
     async def ui_no_cache(request, call_next):
         response = await call_next(request)
         path = request.url.path
-        if path in ("/", "/new", "/clips", "/publish", "/ranking", "/settings", "/api/saved") or path.startswith(("/api/branding", "/ui", "/p/", "/job/", "/api/jobs", "/clips/", "/api/clips/", "/api/uploads", "/api/quickclips", "/publish/", "/api/publish", "/api/saved/post", "/api/social", "/ranking/")) or (path.startswith("/api/rankings") and not path.endswith("/video")):
+        if path in ("/", "/new", "/clips", "/publish", "/ranking", "/settings", "/api/saved") or path.startswith(("/api/branding", "/api/library/productions", "/ui", "/p/", "/job/", "/api/jobs", "/clips/", "/api/clips/", "/api/uploads", "/api/quickclips", "/publish/", "/api/publish", "/api/saved/post", "/api/social", "/ranking/")) or (path.startswith("/api/rankings") and not path.endswith("/video")):
             response.headers["Cache-Control"] = "no-cache"
         return response
 

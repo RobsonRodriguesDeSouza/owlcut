@@ -17,7 +17,8 @@ const STEPS = [
 const ORDER = { source: 0, audio: 1, transcribe: 1, pick: 2, render: 3, done: 4 };
 const LABEL = {
   length: { short: "15–30 s", medium: "30–60 s", long: "60–90 s" },
-  framing: { auto: "auto framing", fill: "fill screen", fit: "blurred background" },
+  framing: { auto: "auto framing", zoom: "zoom", fill: "fill screen", fit: "blurred background" },
+  zoom: { light: "1:1", medium: "4:5", strong: "3:4" },
   captions: { highlight: "word highlight", clean: "clean captions", none: "no captions" },
 };
 
@@ -39,7 +40,8 @@ function renderHeader() {
   if (s.duration) meta.append(el("span", { class: "chip" }, `original ${ts(s.duration)}`));
   meta.append(el("span", { class: "chip" }, o.mode === "all" ? "whole video" : `best ${o.count}`));
   meta.append(el("span", { class: "chip" }, LABEL.length[o.length] || o.length));
-  meta.append(el("span", { class: "chip" }, LABEL.framing[o.framing] || o.framing));
+  const zoomed = o.zoom && (o.framing === "zoom" || (o.framing === "auto" && s.width / Math.max(1, s.height) >= 0.9));
+  meta.append(el("span", { class: "chip" }, (LABEL.framing[o.framing] || o.framing) + (zoomed ? ` · zoom ${LABEL.zoom[o.zoom] || o.zoom}` : "")));
   meta.append(el("span", { class: "chip" }, LABEL.captions[o.captions] || o.captions));
 }
 
@@ -61,6 +63,7 @@ function renderStatus() {
       ? ((doc.options || {}).mode !== "all" && doc.clips.length < (doc.options || {}).count
         ? `Only ${doc.clips.length} of the ${doc.options.count} requested fit without overlapping at this length — try shorter clips for more. Watch them below.`
         : "Watch them below and download the ones you like.")
+        + ((doc.source || {}).discarded_at ? " The original video was deleted to save space." : "")
       : st === "cancelled" ? "Nothing else will be processed. Clips already rendered stay below."
         : doc.error || "Something went wrong.";
 

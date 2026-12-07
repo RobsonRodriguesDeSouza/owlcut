@@ -492,13 +492,15 @@ def load_clips(project_id: str) -> Optional[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 def _clean_tags(raw: Any) -> list[str]:
+    """'#gta6 #gaming', 'gta6, gaming' and '#gta6#gaming' (typed without spaces) all give ['#gta6', '#gaming']."""
     if isinstance(raw, str):
-        raw = raw.replace(",", " ").split()
+        raw = [raw]
     tags = []
-    for t in raw or []:
-        t = re.sub(r"[^\w]", "", str(t).strip().lstrip("#"), flags=re.UNICODE)
-        if t and f"#{t}" not in tags:
-            tags.append(f"#{t}")
+    for item in raw or []:
+        for t in re.split(r"[\s,#]+", str(item)):
+            t = re.sub(r"[^\w]", "", t, flags=re.UNICODE)
+            if t and f"#{t}" not in tags:
+                tags.append(f"#{t}")
     return tags
 
 

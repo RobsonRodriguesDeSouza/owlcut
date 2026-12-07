@@ -135,6 +135,40 @@ def test_upload_to_inbox(fake, tmp_path):
     assert tk.publish_status("v_inbox_1")["status"] == "SEND_TO_USER_INBOX"
 
 
+def test_dropped_connection_is_retried(fake, tmp_path, monkeypatch):
+    import requests
+    monkeypatch.setattr(tk, "RETRY_WAITS", (0, 0))
+    _connect(fake)
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"v" * 100)
+    real_put, real_req = fake.put, fake.request
+    drops = {"put": 2, "req": 1}
+
+    def flaky_put(*a, **k):
+        if drops["put"]:
+            drops["put"] -= 1
+            raise requests.exceptions.ConnectionError("Connection aborted. RemoteDisconnected")
+        return real_put(*a, **k)
+
+    def flaky_req(*a, **k):
+        if drops["req"]:
+            drops["req"] -= 1
+            raise requests.exceptions.ConnectionError("Connection aborted.")
+        return real_req(*a, **k)
+
+    monkeypatch.setattr(fake, "put", flaky_put)
+    monkeypatch.setattr(fake, "request", flaky_req)
+    assert tk.upload_to_inbox(video) == {"publish_id": "v_inbox_1"}
+    assert sum(1 for c in fake.calls if c[0] == "PUT") == 1
+
+    def dead_put(*a, **k):
+        raise requests.exceptions.ConnectionError("down")
+
+    monkeypatch.setattr(fake, "put", dead_put)
+    with pytest.raises(tk.TikTokError, match="3 tries"):
+        tk.upload_to_inbox(video)
+
+
 def test_not_connected_is_a_clear_error(fake, tmp_path):
     video = tmp_path / "clip.mp4"
     video.write_bytes(b"v")

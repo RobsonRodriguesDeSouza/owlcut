@@ -80,7 +80,35 @@ def cleanup_stale() -> None:
 # Upload lifecycle
 # ---------------------------------------------------------------------------
 
-def start(name: str, size: Any) -> dict[str, Any]:
+def find_local(name: str, size: int, modified_ms: Any = None) -> Path | None:
+    """The same file already on this Mac (Spotlight: exact name and size, and the
+    modification time when the browser sends it). Lets a pick skip the copy."""
+    mdfind = shutil.which("mdfind")
+    if not mdfind or "'" in name or "\\" in name:
+        return None
+    try:
+        out = subprocess.run([mdfind, f"kMDItemFSName == '{name}'"], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (subprocess.SubprocessError, OSError):
+        return None
+    try:
+        mtime = float(modified_ms) / 1000 if modified_ms not in (None, "") else None
+    except (TypeError, ValueError):
+        mtime = None
+    for line in out.splitlines():
+        p = Path(line)
+        try:
+            if p.is_relative_to(REPO_ROOT) or not p.is_file():
+                continue
+            st = p.stat()
+        except (OSError, ValueError):
+            continue
+        if st.st_size == size and (mtime is None or abs(st.st_mtime - mtime) < 2):
+            return p
+    return None
+
+
+def start(name: str, size: Any, modified_ms: Any = None) -> dict[str, Any]:
     name = Path(str(name or "")).name.strip()[:200]
     ext = Path(name).suffix.lower()
     if not name or ext not in VIDEO_EXT:
@@ -93,15 +121,27 @@ def start(name: str, size: Any) -> dict[str, Any]:
         raise ValueError("The file is empty.")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     cleanup_stale()
+    uid = uuid.uuid4().hex
+    d = UPLOAD_DIR / uid
+    meta = {"id": uid, "name": name, "ext": ext, "size": size, "received": 0,
+            "status": "uploading", "created_at": time.time()}
+    # The file is already on this disk: an APFS clone shares its blocks, so the
+    # "upload" is instant and takes no extra space. Otherwise it is streamed.
+    local = find_local(name, size, modified_ms)
+    if local:
+        from backlot.exports import _clone
+        d.mkdir()
+        if _clone(local, _data_path(d, meta)):
+            meta["received"] = size
+            meta["local_source"] = str(local)
+            _write(d, meta)
+            return _public(meta)
+        shutil.rmtree(d, ignore_errors=True)
     free = shutil.disk_usage(UPLOAD_DIR).free
     if free < size + DISK_MARGIN:
         raise ValueError(f"Not enough disk space: the video needs {size / 1024**3:.1f} GB "
                          f"(+2 GB margin) and only {free / 1024**3:.1f} GB are free.")
-    uid = uuid.uuid4().hex
-    d = UPLOAD_DIR / uid
     d.mkdir()
-    meta = {"id": uid, "name": name, "ext": ext, "size": size, "received": 0,
-            "status": "uploading", "created_at": time.time()}
     _data_path(d, meta).touch()
     _write(d, meta)
     return _public(meta)

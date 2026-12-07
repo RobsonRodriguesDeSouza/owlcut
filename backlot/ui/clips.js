@@ -1,6 +1,8 @@
 import { el, getJSON } from "/ui/lib.js";
 import { postJSON } from "/ui/create-lib.js";
 import { ICONS } from "/ui/shell.js";
+import { initPreview, schedule as previewSoon } from "/ui/clips-preview.js";
+import { initScenes, sync as syncScenes, problem as scenesProblem, payload as scenesPayload, scenes } from "/ui/clips-scenes.js";
 
 const $ = (id) => document.getElementById(id);
 const form = $("form");
@@ -12,13 +14,25 @@ let qopts = null;       // local (quick clips) options
 // the engine picker sits above (outside) the <form>, so query the document
 const engine = () => (document.querySelector('input[name="engine"]:checked') || {}).value || "agent";
 const localMode = () => (form.querySelector('input[name="qmode"]:checked') || {}).value || "best";
+const manual = () => engine() === "local" && localMode() === "manual";
+
+// fields that only make sense for some modes (the scenes mode picks its own clips and lengths)
+function applyMode() {
+  const local = engine() === "local";
+  $("countField").hidden = local && ["all", "manual"].includes(localMode());
+  $("lengthField").hidden = manual();
+  $("hookField").hidden = !manual();
+  const fileMode = sourceMode() === "file";
+  $("focusFields").hidden = manual() || (fileMode ? !(upload && upload.status === "ready") : !probed);
+  syncScenes();
+}
 
 function setEngine(mode) {
   const local = mode === "local";
   document.querySelectorAll(".local-only").forEach((n) => { n.hidden = !local; });
   document.querySelectorAll(".agent-only").forEach((n) => { n.hidden = local; });
-  $("countField").hidden = local && localMode() === "all";
-  $("submit").textContent = local ? "Cut the clips locally" : "Find the best clips";
+  applyMode();
+  $("submit").textContent = local ? (localMode() === "manual" ? "Cut these scenes" : "Cut the clips locally") : "Find the best clips";
   if (local) $("claudeMissing").style.display = "none";
   try { localStorage.setItem("owlcut.clips.engine", mode); } catch { /* private mode */ }
   renderSummary();
@@ -86,9 +100,9 @@ async function runUpload(u) {
   paintUpload();
   try {
     if (!u.id) {
-      const r = await postJSON("/api/uploads", { name: u.file.name, size: u.file.size });
+      const r = await postJSON("/api/uploads", { name: u.file.name, size: u.file.size, modified: u.file.lastModified });
       u.id = r.id;
-      u.received = 0;
+      u.received = r.received || 0;            // the file already on this Mac: nothing to send
     } else {
       const st = await getJSON(`/api/uploads/${u.id}`);  // resume where the server stopped
       u.received = st.received;
@@ -138,6 +152,7 @@ function pickFile(file) {
   if (!file) return;
   if (upload) discardUpload();
   upload = { file, id: null, received: 0, status: "uploading", info: null };
+  previewSoon();
   const v = $("uThumb");
   if (v.dataset.url) URL.revokeObjectURL(v.dataset.url);
   v.dataset.url = URL.createObjectURL(file);
@@ -164,7 +179,7 @@ function discardUpload() {
 function setSource(mode) {
   $("filePane").hidden = mode !== "file";
   $("youtubePane").hidden = mode === "file";
-  $("focusFields").hidden = mode === "file" ? !(upload && upload.status === "ready") : !probed;
+  $("focusFields").hidden = manual() || (mode === "file" ? !(upload && upload.status === "ready") : !probed);
   if (mode === "file") $("chaptersField").hidden = true;
   else $("chaptersField").hidden = !(probed && probed.chapters && probed.chapters.length);
   renderSummary();
@@ -252,6 +267,7 @@ function values() {
 function fd(name) { return (form.querySelector(`input[name="${name}"]:checked`) || {}).value; }
 
 function renderSummary() {
+  syncScenes();
   if (!opts) return;
   const v = values();
   const lab = (list, val) => (list.find((x) => String(x.value) === String(val)) || {}).label || "—";
@@ -264,10 +280,10 @@ function renderSummary() {
       ? (upload ? `${upload.file.name.slice(0, 40)}${upload.file.name.length > 40 ? "…" : ""}` : "—")
       : (probed ? `${probed.title.slice(0, 40)}${probed.title.length > 40 ? "…" : ""}` : "—")],
     ["Range", v.focus_start ? `${v.focus_start}${v.focus_end ? " → " + v.focus_end : " onwards"}` : "whole video"],
-    ["Clips", local && localMode() === "all" ? "whole video" : String(v.count)],
-    ["Length", lab(opts.lengths, v.length).replace(/^.*· /, "")],
+    ["Clips", manual() ? `${scenes.length} chosen ${scenes.length === 1 ? "scene" : "scenes"}` : local && localMode() === "all" ? "whole video" : String(v.count)],
+    ["Length", manual() ? "as marked" : lab(opts.lengths, v.length).replace(/^.*· /, "")],
     ...(local
-      ? [["Framing", qlab("framings", fd("framing"))], ["Captions", qlab("captions", fd("qcap"))], ["Format", "9:16"]]
+      ? [["Framing", qlab("framings", fd("framing")) + (["auto", "zoom"].includes(fd("framing")) ? ` · zoom ${(qlab("zooms", fd("zoom")) || "").split(" · ")[1] || ""}` : "")], ["Captions", qlab("captions", fd("qcap"))], ...(manual() ? [["Hook", qlab("hooks", fd("hook"))]] : []), ["Pauses", $("tighten").checked ? "cut" : "kept"], ["Format", "9:16"]]
       : [["Platforms", plats], ["Captions", lab(opts.styles.captions, v.caption)], ["Intro", lab(opts.styles.intros, v.intro)]]),
   ];
   const box = $("summary");
@@ -287,6 +303,7 @@ async function doProbe() {
     const info = await postJSON("/api/clips/probe", { url });
     if ($("url").value.trim() !== url) return;  // user changed it meanwhile
     probed = { ...info, input: url };
+    previewSoon();
     $("pThumb").src = info.thumbnail || "";
     $("pDur").textContent = info.duration_text || "";
     $("pTitle").textContent = info.title || info.video_id;
@@ -354,11 +371,28 @@ async function init() {
     seg($("modeSeg"), "qmode", [
       { value: "best", label: "Best moments", hint: "the N strongest" },
       { value: "all", label: "Whole video", hint: "split into parts" },
+      { value: "manual", label: "I'll choose the scenes", hint: "mark start and end" },
     ], "radio", ["best"]);
     seg($("framingSeg"), "framing", qopts.framings.map((f) => {
       const [name, hint] = f.label.split(" (");
       return { value: f.value, label: name, hint: hint ? hint.replace(/\)$/, "") : "" };
     }), "radio", ["auto"]);
+    const ZOOM_HINT = { light: "56% of the screen", medium: "70% of the screen", strong: "75% of the screen" };
+    seg($("zoomSeg"), "zoom", (qopts.zooms || []).map((z) => {
+      const [name, ratio] = z.label.split(" · ");
+      return { value: z.value, label: name, hint: `${ratio} · ${ZOOM_HINT[z.value] || ""}` };
+    }), "radio", [qopts.default_zoom || "medium"]);
+    const zoomVis = () => {
+      const f = fd("framing");
+      $("zoomField").hidden = !(f === "auto" || f === "zoom");
+      $("zoomHelp").textContent = "Crops the sides of a wide (16:9) video so the picture is taller on the phone. "
+        + "Whatever is at the far left and right edges is cut off.";
+    };
+    form.addEventListener("change", (e) => { if (e.target.name === "framing") zoomVis(); });
+    zoomVis();
+    const HOOK_HINT = { box: "dark text on white", accent: "in the highlight colour", bold: "white capitals", none: "no title on screen" };
+    seg($("hookSeg"), "hook", (qopts.hooks || []).map((h) => ({ value: h.value, label: h.label, hint: HOOK_HINT[h.value] || "" })),
+      "radio", [qopts.default_hook || "box"]);
     seg($("qcapSeg"), "qcap", qopts.captions.map((c) => ({ value: c.value, label: c.label })), "radio", ["highlight"]);
     for (const a of qopts.accents) {
       const input = el("input", { type: "radio", name: "qaccent", value: a, "aria-label": a });
@@ -368,11 +402,29 @@ async function init() {
     const help = () => {
       $("modeHelp").textContent = localMode() === "all"
         ? `The whole video becomes consecutive clips (up to ${qopts.max_all}). A 1-hour video at 30–60 s makes about 80 clips.`
-        : "Picks the strongest stretches by speaking pace, loudness and few pauses, always on whole sentences.";
-      $("countField").hidden = engine() === "local" && localMode() === "all";
+        : localMode() === "manual"
+          ? "You pick exactly what to cut: play the video below and mark where each scene starts and ends."
+          : "Picks the strongest stretches by speaking pace, loudness and few pauses, always on whole sentences.";
+      applyMode();
+      if (engine() === "local") $("submit").textContent = localMode() === "manual" ? "Cut these scenes" : "Cut the clips locally";
     };
+    initScenes(() => ({
+      active: manual(),
+      kind: sourceMode() === "file" ? (upload && upload.file ? "file" : null) : (probed && probed.video_id ? "yt" : null),
+      videoId: probed && probed.video_id,
+      file: upload && upload.file,
+    }), qopts);
     form.addEventListener("change", (e) => { if (e.target.name === "qmode") help(); });
     help();
+    const srcKind = () => sourceMode() === "file" ? (upload && upload.file ? "file" : null) : (probed && probed.video_id ? "yt" : null);
+    initPreview(() => ({
+      kind: srcKind(), file: upload && upload.file, videoId: probed && probed.video_id, manual: manual(),
+      hookText: ((scenes.find((x) => (x.title || "").trim()) || {}).title || "").trim(),
+      form: { framing: fd("framing"), zoom: fd("zoom") || "medium", captions: fd("qcap"), accent: fd("qaccent"), hook: fd("hook") || "box" },
+    }));
+    // anything that changes the look, the source or the first scene title
+    form.addEventListener("change", () => { if (engine() === "local") previewSoon(); });
+    form.addEventListener("input", (e) => { if (engine() === "local" && e.target.classList.contains("sc-title")) previewSoon(600); });
   } catch { /* local engine unavailable: keep the agent only */ }
   document.querySelector(".engine-pick").addEventListener("change", (e) => { if (e.target.name === "engine") setEngine(e.target.value); });
   fillSelect($("language"), o.languages, "original");
@@ -409,6 +461,7 @@ form.addEventListener("submit", async (e) => {
     }
   } else if (!v.url) { $("error").textContent = "Paste the video link."; $("url").focus(); return; }
   const btn = $("submit");
+  if (manual() && scenesProblem()) { $("error").textContent = scenesProblem(); $("scenesField").scrollIntoView({ behavior: "smooth", block: "center" }); return; }
   if (engine() === "local") {
     btn.disabled = true;
     btn.textContent = "Starting…";
@@ -416,14 +469,16 @@ form.addEventListener("submit", async (e) => {
       const res = await postJSON("/api/quickclips", {
         upload_id: v.upload_id, url: v.url, source_title: probed ? probed.title : "",
         length: v.length, mode: localMode(), count: v.count, focus_start: v.focus_start, focus_end: v.focus_end,
-        framing: fd("framing"), captions: fd("qcap"), accent: fd("qaccent"),
+        framing: fd("framing"), zoom: fd("zoom") || "medium", captions: fd("qcap"),
+        scenes: manual() ? scenesPayload() : undefined, accent: fd("qaccent"),
+        hook: fd("hook") || "box", tighten: $("tighten").checked,
       });
       if (upload) upload.status = "claimed";
       location.href = `/clips/quick/${res.id}`;
     } catch (err) {
       $("error").textContent = err.message;
       btn.disabled = false;
-      btn.textContent = "Cut the clips locally";
+      btn.textContent = manual() ? "Cut these scenes" : "Cut the clips locally";
     }
     return;
   }

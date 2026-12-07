@@ -36,7 +36,7 @@
 <body>
 
 <h1>OwlCut — Guia de uso</h1>
-<div class="meta"><span class="chip">Versão 1.1 · 24/11/2026</span><span class="chip">Clips · Ranking · Publish · Settings</span></div>
+<div class="meta"><span class="chip">Versão 1.3 · 25/11/2026</span><span class="chip">Clips · Ranking · Publish · Settings</span></div>
 
 <h2>Visão geral</h2>
 <p>O OwlCut transforma vídeos longos em conteúdo vertical para redes sociais. Tudo roda no seu computador, em <code>http://127.0.0.1:4750</code>.</p>
@@ -98,15 +98,25 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
     <ul>
       <li><b>Best moments</b>: os N trechos mais fortes, com N igual a 3, 5, 8 ou 10;</li>
       <li><b>Whole video</b>: o vídeo inteiro em partes seguidas, até 100 cortes. Um vídeo de 1 hora com cortes de 30–60 s rende cerca de 80 clips.</li>
+      <li><b>I'll choose the scenes</b>: você escolhe as cenas (veja abaixo).</li>
     </ul>
   </li>
   <li>Em <b>Length of each clip</b>, escolha Short (15–30 s), Medium (30–60 s) ou Long (60–90 s).</li>
   <li>Em <b>Framing (9:16)</b>, escolha o enquadramento:
     <ul>
-      <li><b>Automatic</b>: preenche a tela se o vídeo for vertical; se for horizontal, usa fundo desfocado;</li>
+      <li><b>Automatic</b>: preenche a tela se o vídeo for vertical; se for horizontal, usa o Zoom;</li>
+      <li><b>Zoom</b>: corta um pouco das laterais para a imagem ficar mais alta no celular;</li>
       <li><b>Fill the screen</b>: corta as laterais, ideal para uma pessoa falando;</li>
       <li><b>Whole frame</b>: mostra o quadro inteiro sobre fundo desfocado.</li>
     </ul>
+  </li>
+  <li>Em <b>Zoom on wide videos</b>, escolha a intensidade do zoom para vídeos horizontais (16:9). O que estiver bem nas bordas esquerda e direita fica de fora.
+    <ul>
+      <li><b>Light</b> (1:1): a imagem ocupa 56% da altura da tela;</li>
+      <li><b>Medium</b> (4:5, padrão): 70%;</li>
+      <li><b>Strong</b> (3:4): 75%.</li>
+    </ul>
+    Sem zoom (Whole frame), um vídeo 16:9 ocupa só 32% da altura.
   </li>
   <li>Em <b>Captions</b>, escolha a legenda (Word-by-word highlight, Clean phrases ou No captions) e a cor de destaque.</li>
   <li>Clique em <b>Cut the clips locally</b>. A página mostra as etapas: baixando, transcrevendo, escolhendo os cortes e renderizando. Pode fechar a aba, porque o trabalho continua. <b>Cancel</b> para no ponto em que está e mantém os cortes que já ficaram prontos.</li>
@@ -118,6 +128,22 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
     </ul>
   </li>
 </ol>
+
+<h3>Escolher as cenas (I'll choose the scenes)<span class="new">NOVO</span></h3>
+<p>Para cortar exatamente os trechos que você quer, em vez de deixar o OwlCut escolher:</p>
+<ol>
+  <li>Em <b>What to cut</b>, escolha <b>I'll choose the scenes</b>. O player abre embaixo, com o vídeo do YouTube (depois de <b>Read video</b>) ou com o arquivo que você escolheu.</li>
+  <li>Dê play. No começo da cena, clique em <b>Mark start</b>; no fim, em <b>Mark end · add scene</b>. Repita para cada cena (de 1 a 90 s cada, até 20 cenas).</li>
+  <li>Em cada cena da lista:
+    <ul>
+      <li>dê um título, que vira o nome do clipe. Sem título, o OwlCut usa as primeiras palavras faladas;</li>
+      <li>ajuste o corte com <b>−</b> e <b>+</b> (meio segundo) ou digite o tempo;</li>
+      <li>confira com <b>▶ Play</b>, mude a ordem com <b>▲ ▼</b> e remova com <b>✕</b>.</li>
+    </ul>
+  </li>
+  <li>Escolha enquadramento, zoom, legenda e cor e clique em <b>Cut these scenes</b>. Cada cena vira um clipe, na ordem da lista.</li>
+</ol>
+<p>Do YouTube, o OwlCut baixa <b>só os trechos marcados</b>, não o vídeo inteiro: mais rápido e sem ocupar espaço. Se o vídeo não permitir o player embutido, digite os tempos à mão.</p>
 
 <h3>Motor AI agent</h3>
 <ol>
@@ -325,6 +351,8 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
 <p>Cada melhoria do OwlCut ganha uma linha aqui, com a mais recente no topo.</p>
 <table>
   <tr><th>Data</th><th>Versão</th><th>O que mudou</th></tr>
+  <tr><td>25/11/2026</td><td>1.3</td><td>Quick clips: modo <b>I'll choose the scenes</b>, para marcar as cenas no player e cortar só elas (do YouTube, baixa só os trechos). O vídeo original passa a ser apagado ao terminar. No Publish, botão <b>Copy caption + download</b>. Hashtags digitadas sem espaço agora são separadas.</td></tr>
+  <tr><td>24/11/2026</td><td>1.2</td><td>Quick clips: novo enquadramento <b>Zoom</b> para vídeos horizontais, com três intensidades (1:1, 4:5 e 3:4). Agora é o padrão do Automatic, e a prévia de Settings mostra esse layout.</td></tr>
   <tr><td>24/11/2026</td><td>1.1</td><td>Novidades:
     <ul>
       <li>motor Local (Quick clips), com upload de arquivo do computador;</li>

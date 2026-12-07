@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import threading
+import os
 import time
 import unicodedata
 import uuid
@@ -44,16 +45,60 @@ LENGTHS = {
 }
 COUNTS = [3, 5, 8, 10]
 FRAMINGS = {
-    "auto": "Automatic (fill for vertical videos, blurred background for wide ones)",
+    "auto": "Automatic (fill for vertical videos, zoom for wide ones)",
+    "zoom": "Zoom (crops the sides a little — the picture fills most of the screen)",
     "fill": "Fill the screen (crops the sides — best for one person talking)",
     "fit": "Whole frame on a blurred background (nothing is cut off)",
 }
+# how much of a wide video "zoom" keeps: the picture is cropped to this width/height ratio
+ZOOMS = {
+    "light": {"label": "Light · 1:1", "aspect": 1.0},
+    "medium": {"label": "Medium · 4:5", "aspect": 0.8},
+    "strong": {"label": "Strong · 3:4", "aspect": 0.75},
+}
+DEFAULT_ZOOM = "medium"
 CAPTIONS = {
     "highlight": "Word-by-word highlight",
     "clean": "Clean phrases",
     "none": "No captions",
 }
 ACCENTS = ["#FFD400", "#5BC0DE", "#FF2D55", "#7CFC9A", "#FFFFFF"]
+# the scene title written big at the top in the first seconds (the "hook")
+HOOKS = {
+    "box": "White box",
+    "dark": "Dark box",
+    "accent": "Colour box",
+    "bold": "Bold outline",
+    "color": "Colour text",
+    "none": "Off",
+}
+DEFAULT_HOOK = "box"
+HOOK_SECONDS = 3.0
+# fonts macOS ships, with how wide an average letter is (em, lower case / capitals) for line breaking
+HOOK_FONTS = {
+    "Arial Black": (0.52, 0.62),
+    "Impact": (0.40, 0.46),
+    "Avenir Next Heavy": (0.50, 0.60),
+    "Futura": (0.48, 0.58),
+    "Rockwell": (0.50, 0.60),
+    "Marker Felt": (0.44, 0.52),
+    "American Typewriter": (0.52, 0.62),
+    "Georgia": (0.50, 0.62),
+}
+HOOK_POSITIONS = {"auto": "Auto", "top": "Top", "middle": "Middle", "bottom": "Bottom"}
+
+
+def hook_look(raw: Any = None, kind: str = DEFAULT_HOOK, color: str = "") -> dict[str, str]:
+    """A valid hook look {kind, font, position, color} from user input (unknown values fall back)."""
+    raw = raw if isinstance(raw, dict) else {}
+    k = raw.get("kind") if raw.get("kind") in HOOKS and raw.get("kind") != "none" else kind
+    if k not in HOOKS or k == "none":
+        k = DEFAULT_HOOK
+    c = str(raw.get("color") or color or ACCENTS[0])
+    return {"kind": k,
+            "font": raw.get("font") if raw.get("font") in HOOK_FONTS else "Arial Black",
+            "position": raw.get("position") if raw.get("position") in HOOK_POSITIONS else "auto",
+            "color": c.upper() if re.fullmatch(r"#[0-9A-Fa-f]{6}", c) else ACCENTS[0]}
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _run_lock = threading.Lock()                 # one local job at a time
@@ -105,14 +150,25 @@ def _slug(text: str) -> str:
     return s[:40] or "clips"
 
 
+def hook_options() -> dict[str, Any]:
+    return {"kinds": [{"value": k, "label": v} for k, v in HOOKS.items() if k != "none"],
+            "fonts": list(HOOK_FONTS), "positions": [{"value": k, "label": v} for k, v in HOOK_POSITIONS.items()],
+            "colors": ACCENTS}
+
+
 def options() -> dict[str, Any]:
     return {
         "lengths": [{"value": k, "label": v["label"]} for k, v in LENGTHS.items()],
         "counts": COUNTS,
         "framings": [{"value": k, "label": v} for k, v in FRAMINGS.items()],
+        "zooms": [{"value": k, "label": v["label"]} for k, v in ZOOMS.items()],
+        "default_zoom": DEFAULT_ZOOM,
         "captions": [{"value": k, "label": v} for k, v in CAPTIONS.items()],
         "accents": ACCENTS,
+        "hooks": [{"value": k, "label": v} for k, v in HOOKS.items()],
+        "default_hook": DEFAULT_HOOK, "hook_seconds": HOOK_SECONDS,
         "max_all": MAX_CLIPS_ALL,
+        "scene_min": SCENE_MIN, "scene_max": SCENE_MAX, "scenes_max": SCENES_MAX,
     }
 
 
@@ -137,6 +193,8 @@ def get(qid: str) -> dict[str, Any]:
         doc["status"] = "error"
         doc["error"] = "The OwlCut server restarted while this was running. Start it again."
         _write(qid, doc)
+        discard_source(qid)
+        doc = _read(qid)
     return _public(doc)
 
 
@@ -203,13 +261,14 @@ def clip_path(qid: str, cid: str, kind: str = "video") -> Path:
 
 def _clean_form(form: dict[str, Any]) -> dict[str, Any]:
     length = form.get("length") if form.get("length") in LENGTHS else "medium"
-    mode = "all" if form.get("mode") == "all" else "best"
+    mode = form.get("mode") if form.get("mode") in ("all", "manual") else "best"
     try:
         count = int(form.get("count") or 5)
     except (TypeError, ValueError):
         count = 5
     count = max(1, min(20, count))
     framing = form.get("framing") if form.get("framing") in FRAMINGS else "auto"
+    zoom = form.get("zoom") if form.get("zoom") in ZOOMS else DEFAULT_ZOOM
     captions = form.get("captions") if form.get("captions") in CAPTIONS else "highlight"
     accent = str(form.get("accent") or ACCENTS[0])
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
@@ -219,8 +278,45 @@ def _clean_form(form: dict[str, Any]) -> dict[str, Any]:
     f_end = parse_ts(str(form.get("focus_end") or "")) if form.get("focus_end") else None
     if f_start is not None and f_end is not None and f_end <= f_start:
         f_end = None
-    return {"length": length, "mode": mode, "count": count, "framing": framing,
-            "captions": captions, "accent": accent.upper(), "focus_start": f_start, "focus_end": f_end}
+    hook = form.get("hook") if form.get("hook") in HOOKS else DEFAULT_HOOK
+    tighten = form.get("tighten")
+    tighten = True if tighten is None else tighten not in (False, 0, "0", "false", "off", "")
+    out = {"length": length, "mode": mode, "count": count, "framing": framing, "zoom": zoom,
+           "captions": captions, "accent": accent.upper(), "focus_start": f_start, "focus_end": f_end,
+           "hook": hook, "tighten": tighten}
+    if mode == "manual":
+        out["scenes"] = _clean_scenes(form.get("scenes"))
+    return out
+
+
+SCENE_MIN, SCENE_MAX, SCENES_MAX = 1.0, 90.0, 20
+
+
+def _clean_scenes(raw: Any) -> list[dict[str, Any]]:
+    """The scenes the user marked: [{start, end, title}], in their order. ValueError with a readable message."""
+    from backlot.clipper import parse_ts
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("Mark at least one scene.")
+    if len(raw) > SCENES_MAX:
+        raise ValueError(f"Use at most {SCENES_MAX} scenes.")
+    out = []
+    for i, sc in enumerate(raw, 1):
+        if not isinstance(sc, dict):
+            raise ValueError(f"Scene {i} is not valid.")
+        try:
+            a = sc["start"] if isinstance(sc.get("start"), (int, float)) else parse_ts(str(sc.get("start") or ""))
+            b = sc["end"] if isinstance(sc.get("end"), (int, float)) else parse_ts(str(sc.get("end") or ""))
+        except (ValueError, TypeError, KeyError):
+            a = b = None
+        if a is None or b is None or a < 0:
+            raise ValueError(f"Scene {i}: set a start and an end.")
+        if b - a < SCENE_MIN:
+            raise ValueError(f"Scene {i}: the end must be at least {SCENE_MIN:g} s after the start.")
+        if b - a > SCENE_MAX:
+            raise ValueError(f"Scene {i} is longer than {SCENE_MAX:g} s.")
+        title = re.sub(r"\s+", " ", str(sc.get("title") or "")).strip()[:80]
+        out.append({"start": round(float(a), 2), "end": round(float(b), 2), "title": title})
+    return out
 
 
 def create(form: dict[str, Any]) -> dict[str, Any]:
@@ -310,6 +406,29 @@ def _sh(qid: str, cmd: list[str], *, cwd: Optional[Path] = None, timeout: int = 
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
+def discard_source(qid: str) -> int:
+    """Delete the downloaded/uploaded original and the extracted audio of a job (the clips stay).
+    OwlCut keeps nothing it no longer needs; cutting the same video again downloads it again."""
+    d = _dir(qid)
+    freed = 0
+    for f in (list(d.glob("source.*")) + list(d.glob("source*.part")) + list(d.glob("*.ytdl")) + [d / "audio.wav"]
+              + list(d.glob("scene*.*"))):
+        try:
+            if f.is_file():
+                freed += f.stat().st_size
+                f.unlink()
+        except OSError:
+            pass
+    if freed:
+        try:
+            doc = _read(qid)
+            doc.setdefault("source", {})["discarded_at"] = time.time()
+            _write(qid, doc)
+        except (KeyError, OSError, ValueError):
+            pass
+    return freed
+
+
 def _run(qid: str) -> None:
     with _run_lock:
         try:
@@ -322,6 +441,7 @@ def _run(qid: str) -> None:
         finally:
             _cancel.pop(qid, None)
             _procs.pop(qid, None)
+            discard_source(qid)
 
 
 def _pipeline(qid: str) -> None:
@@ -329,6 +449,8 @@ def _pipeline(qid: str) -> None:
     doc = _read(qid)
     opts = doc["options"]
     src_info = doc["source"]
+    if opts.get("mode") == "manual":
+        return _pipeline_scenes(qid, d, doc)
 
     # 1 — source
     if src_info["type"] == "youtube":
@@ -367,9 +489,9 @@ def _pipeline(qid: str) -> None:
     for i, w in enumerate(windows, 1):
         cid = f"q{i:02d}"
         _progress(qid, "render", i - 1, len(windows), f"Rendering clip {i} of {len(windows)}…")
-        _render_clip(qid, src, media, w, words, opts, out_dir, cid)
+        out_dur = _render_clip(qid, src, media, w, words, opts, out_dir, cid)
         clip = {"id": cid, "start": round(w["start"], 2), "end": round(w["end"], 2),
-                "duration": round(w["end"] - w["start"], 2), "title": w["title"], "transcript": w["text"],
+                "duration": round(out_dur, 2), "title": w["title"], "transcript": w["text"],
                 "score": w.get("score"), "rendered_at": time.time(),
                 "size": (out_dir / f"{cid}.mp4").stat().st_size}
         clips.append(clip)
@@ -377,6 +499,91 @@ def _pipeline(qid: str) -> None:
         export(qid)
     _update(qid, status="done", error="",
             progress={"step": "done", "done": len(clips), "total": len(clips), "message": "All clips are ready."})
+
+
+def _pipeline_scenes(qid: str, d: Path, doc: dict[str, Any]) -> None:
+    """The user chose the scenes: get only those stretches, transcribe each one, render one clip per scene."""
+    opts, src_info = doc["options"], doc["source"]
+    scenes = opts.get("scenes") or []
+    n = len(scenes)
+    full = None                                          # an uploaded file: cut the scenes straight from it
+    if src_info["type"] != "youtube":
+        full = d / src_info["path"]
+        fm = _probe(full)
+        src_info.update({"duration": fm["duration"], "width": fm["w"], "height": fm["h"], "has_audio": fm["audio"]})
+        _update(qid, source=src_info)
+    out_dir = d / "clips"
+    out_dir.mkdir(exist_ok=True)
+    clips = []
+    for i, sc in enumerate(scenes, 1):
+        cid = f"q{i:02d}"
+        if full is not None:
+            if fm["duration"] and sc["start"] >= fm["duration"]:
+                raise RuntimeError(f"Scene {i} starts after the end of the video.")
+            src, media = full, fm
+            win_start, win_end = sc["start"], min(sc["end"], fm["duration"] or sc["end"])
+        else:
+            _progress(qid, "source", i - 1, n, f"Downloading scene {i} of {n} from YouTube…")
+            src = _download_section(qid, src_info["url"], d, f"scene{i:02d}", sc["start"], sc["end"])
+            media = _probe(src)
+            if not src_info.get("width"):
+                src_info.update({"width": media["w"], "height": media["h"], "has_audio": media["audio"]})
+                _update(qid, source=src_info)
+            win_start, win_end = 0.0, min(sc["end"] - sc["start"], media["duration"] or (sc["end"] - sc["start"]))
+        dur = max(0.5, win_end - win_start)
+        words: list[dict[str, Any]] = []
+        if media["audio"] and opts["captions"] != "none":
+            wav = d / f"scene{i:02d}_audio.wav"
+            _progress(qid, "transcribe", i - 1, n, f"Transcribing scene {i} of {n}…")
+            _sh(qid, ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{win_start:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+                      "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)])
+            _, rel = _transcribe(qid, wav, dur, d / f"scene{i:02d}_transcript.json", report=False)
+            words = [{"start": w["start"] + win_start, "end": w["end"] + win_start, "w": w["w"]} for w in rel]
+        text = " ".join(w["w"] for w in words).strip()
+        title = sc.get("title") or (_title_from(text) if text else f"Scene {i}")
+        _progress(qid, "render", i - 1, n, f"Rendering clip {i} of {n}…")
+        out_dur = _render_clip(qid, src, media, {"start": win_start, "end": win_end, "hook": sc.get("title") or ""},
+                               words, opts, out_dir, cid)
+        clips.append({"id": cid, "start": sc["start"],
+                      "end": round(sc["start"] + dur, 2), "duration": round(out_dur, 2), "title": title,
+                      "transcript": text, "score": None, "rendered_at": time.time(),
+                      "size": (out_dir / f"{cid}.mp4").stat().st_size})
+        _update(qid, clips=clips)
+        export(qid)
+    _update(qid, status="done", error="",
+            progress={"step": "done", "done": len(clips), "total": len(clips), "message": "All clips are ready."})
+
+
+def _download_section(qid: str, url: str, dest: Path, name: str, start: float, end: float) -> Path:
+    """Only [start, end] of a YouTube video (cut on exact frames), not the whole file."""
+    import yt_dlp
+    from yt_dlp.utils import download_range_func
+
+    def hook(st: dict[str, Any]) -> None:
+        _check(qid)
+
+    opts = {
+        "quiet": True, "no_warnings": True, "noplaylist": True,
+        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+        "merge_output_format": "mp4",
+        "outtmpl": str(dest / f"{name}.%(ext)s"),
+        "download_ranges": download_range_func(None, [(float(start), float(end))]),
+        "force_keyframes_at_cuts": True,
+        "noprogress": True,
+        "progress_hooks": [hook],
+        "overwrites": True,
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([url])
+    except Cancelled:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"Download failed: {str(exc)[:300]}") from exc
+    for f in dest.glob(f"{name}.*"):
+        if f.suffix in (".mp4", ".mkv", ".webm") and f.stat().st_size > 0:
+            return f
+    raise RuntimeError("The download produced no video file.")
 
 
 # ---------------------------------------------------------------------------
@@ -448,13 +655,25 @@ def _rms_per_second(wav: Path) -> list[float]:
     return [float(x) for x in 20 * np.log10(rms)]
 
 
-def _transcribe(qid: str, wav: Path, duration: float, cache: Path) -> tuple[list, list]:
+_whisper = None
+
+
+def _model():
+    """The speech model, loaded once and reused (loading takes several seconds)."""
+    global _whisper
+    if _whisper is None:
+        from faster_whisper import WhisperModel
+        _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+    return _whisper
+
+
+def _transcribe(qid: str, wav: Path, duration: float, cache: Path, report: bool = True) -> tuple[list, list]:
     if cache.is_file():
         data = json.loads(cache.read_text(encoding="utf-8"))
         return data["segments"], data["words"]
-    _progress(qid, "transcribe", 0, 100, "Loading the speech model…")
-    from faster_whisper import WhisperModel
-    model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+    if report:
+        _progress(qid, "transcribe", 0, 100, "Loading the speech model…")
+    model = _model()
     seg_iter, info = model.transcribe(str(wav), word_timestamps=True, vad_filter=True, beam_size=1)
     segments, words = [], []
     for seg in seg_iter:
@@ -467,8 +686,9 @@ def _transcribe(qid: str, wav: Path, duration: float, cache: Path) -> tuple[list
             t = (wd.word or "").strip()
             if t:
                 words.append({"start": float(wd.start), "end": float(wd.end), "w": t})
-        pct = min(99, int(seg.end * 100 / duration)) if duration else 0
-        _progress(qid, "transcribe", pct, 100, f"Transcribing the speech… {pct}%")
+        if report:
+            pct = min(99, int(seg.end * 100 / duration)) if duration else 0
+            _progress(qid, "transcribe", pct, 100, f"Transcribing the speech… {pct}%")
     cache.write_text(json.dumps({"language": info.language, "segments": segments, "words": words},
                                 ensure_ascii=False), encoding="utf-8")
     return segments, words
@@ -645,10 +865,68 @@ def caption_chunks(words: list[dict[str, Any]], max_words: int = 3, max_chars: i
     return chunks
 
 
-def build_ass(words: list[dict[str, Any]], style: str, accent: str, clip_dur: float) -> str:
-    """ASS subtitle file for one clip; `words` times are relative to the clip start."""
+def wrap_hook(text: str, size: int, upper: bool, width: int = W - 2 * 110, max_lines: int = 3,
+              font: str = "Arial Black") -> list[str]:
+    """Break the hook into balanced lines that fit ``width`` (per-font average letter widths in
+    HOOK_FONTS, with a margin kept for wide letters)."""
+    em = HOOK_FONTS.get(font, HOOK_FONTS["Arial Black"])
+    per_line = max(8, int(width / (size * (em[1] if upper else em[0]))))
+    words = text.split()
+    lines: list[str] = []
+    for w in words:
+        if lines and len(lines[-1]) + 1 + len(w) <= per_line:
+            lines[-1] += " " + w
+        else:
+            lines.append(w)
+    if len(lines) == 2 and len(lines[0]) > len(lines[1]) + 6:      # rebalance "long line / one word"
+        all_w = text.split()
+        best = None
+        for k in range(1, len(all_w)):
+            a, b = " ".join(all_w[:k]), " ".join(all_w[k:])
+            if len(a) <= per_line and len(b) <= per_line:
+                diff = abs(len(a) - len(b))
+                if best is None or diff < best[0]:
+                    best = (diff, [a, b])
+        if best:
+            lines = best[1]
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip(".,;:") + "…"
+    return lines
+
+
+def hook_style(kind: str, accent: str, font: str = "Arial Black") -> tuple[str, int, bool]:
+    """(ASS style line, font size, uppercase) for the hook."""
+    font = font if font in HOOK_FONTS else "Arial Black"
+    if kind in ("bold", "color"):                     # big letters with a black outline, no box
+        fill = _ass_color(accent) if kind == "color" else "&H00FFFFFF"
+        return (f"Style: Hook,{font},78,{fill},{fill},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,8,3,8,90,90,300,1",
+                78, True)
+    if kind == "dark":                                # white letters on a see-through black box
+        return (f"Style: Hook,{font},66,&H00FFFFFF,&H00FFFFFF,&H40000000,&H00000000,-1,0,0,0,100,100,0,0,3,20,0,8,110,110,300,1",
+                66, False)
+    box = _ass_color(accent) if kind == "accent" else "&H00FFFFFF"
+    # BorderStyle 3: an opaque box in the outline colour behind dark text
+    return (f"Style: Hook,{font},66,&H00141414,&H00141414,{box},&H00000000,-1,0,0,0,100,100,0,0,3,20,0,8,110,110,300,1",
+            66, False)
+
+
+def hook_event(text: str, kind: str, until: float, align: int, margin_v: int, fade: bool = True,
+               font: str = "Arial Black") -> str:
+    _, size, upper = hook_style(kind, ACCENTS[0], font)
+    lines = wrap_hook(_ass_escape(text.upper() if upper else text), size, upper, font=font)
+    fx = "\\fad(150,250)" if fade else ""
+    return (f"Dialogue: 1,{_ass_time(0)},{_ass_time(until)},Hook,,0,0,{margin_v},,"
+            f"{{\\an{align}{fx}}}" + "\\N".join(lines))
+
+
+def build_ass(words: list[dict[str, Any]], style: str, accent: str, clip_dur: float,
+              hook: Optional[dict[str, Any]] = None) -> str:
+    """ASS subtitle file for one clip; `words` times are relative to the clip start.
+    ``hook`` = {text, kind, until, align, margin_v} adds the title at the top."""
     upper = style == "highlight"
     size = 88 if style == "highlight" else 70
+    hook_line = hook_style(hook["kind"], hook.get("color") or accent, hook.get("font") or "Arial Black")[0] if hook else ""
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
@@ -659,11 +937,15 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,{_FONT},{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,{7 if upper else 5},{2 if upper else 3},2,70,70,620,1
+{hook_line}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = []
+    if hook:
+        lines.append(hook_event(hook["text"], hook["kind"], hook["until"], hook["align"], hook["margin_v"],
+                                hook.get("fade", True), hook.get("font") or "Arial Black"))
     accent_c = _ass_color(accent)
     chunks = caption_chunks(words)
     for ci, ch in enumerate(chunks):
@@ -686,58 +968,210 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + "\n".join(lines) + "\n"
 
 
-def fit_box(src_w: int, src_h: int) -> tuple[int, int, int, int]:
-    """(x, y, w, h) of the footage in the 'blurred background' layout (picture a little above centre)."""
+def zoom_crop(src_w: int, src_h: int, zoom: Optional[str]) -> tuple[int, int]:
+    """(w, h) of the centre part of the source that "zoom" keeps (the whole frame when it's already narrow)."""
+    if not zoom or zoom not in ZOOMS:
+        return src_w, src_h
+    cw = min(src_w, int(round(src_h * ZOOMS[zoom]["aspect"] / 2)) * 2)
+    return max(2, cw), src_h
+
+
+def fit_box(src_w: int, src_h: int, zoom: Optional[str] = None) -> tuple[int, int, int, int]:
+    """(x, y, w, h) of the footage in the 'blurred background' layout (picture centred on the screen).
+    With ``zoom`` the sides are cropped first, so the picture is taller."""
+    src_w, src_h = zoom_crop(src_w, src_h, zoom)
     fh = min(H, int(round(W * src_h / max(1, src_w) / 2)) * 2)
     fw = min(W, int(round(fh * src_w / max(1, src_h) / 2)) * 2)
-    return (W - fw) // 2, (H - fh) // 2 - 120, fw, fh
+    return (W - fw) // 2, (H - fh) // 2, fw, fh
 
 
 def resolve_framing(framing: str, src_w: int, src_h: int) -> str:
-    return ("fill" if src_w / max(1, src_h) < 0.9 else "fit") if framing == "auto" else framing
+    return ("fill" if src_w / max(1, src_h) < 0.9 else "zoom") if framing == "auto" else framing
+
+
+SILENCE_DB, SILENCE_MIN, SILENCE_PAD = -35, 0.8, 0.2
+
+
+def parse_silences(stderr: str, dur: float) -> list[tuple[float, float]]:
+    """(start, end) pairs from ffmpeg silencedetect output; an open silence runs to ``dur``."""
+    out: list[tuple[float, float]] = []
+    start = None
+    for m in re.finditer(r"silence_(start|end): (-?[\d.]+)", stderr):
+        t = max(0.0, min(dur, float(m.group(2))))
+        if m.group(1) == "start":
+            start = t
+        elif start is not None:
+            out.append((start, t))
+            start = None
+    if start is not None:
+        out.append((start, dur))
+    return out
+
+
+def keep_ranges(dur: float, silences: list[tuple[float, float]], pad: float = SILENCE_PAD,
+                min_gap: float = SILENCE_MIN) -> list[tuple[float, float]]:
+    """The parts of a ``dur``-long clip left after cutting each long silence down to ``pad`` on
+    either side (none at the very start, so the clip opens straight on the action)."""
+    cuts = []
+    for a, b in sorted(silences):
+        if b - a < min_gap:
+            continue
+        ca = 0.0 if a <= 0.05 else a + pad
+        cb = dur if b >= dur - 0.05 else b - pad
+        if cb - ca >= 0.3:
+            cuts.append((ca, cb))
+    keep, t = [], 0.0
+    for ca, cb in cuts:
+        if ca > t:
+            keep.append((t, ca))
+        t = max(t, cb)
+    if t < dur:
+        keep.append((t, dur))
+    keep = [(round(a, 3), round(b, 3)) for a, b in keep if b - a > 0.05]
+    if sum(b - a for a, b in keep) < 1.0:               # nearly all silent: leave it alone
+        return [(0.0, dur)]
+    return keep
+
+
+def remap_time(t: float, keep: list[tuple[float, float]]) -> Optional[float]:
+    """Where moment ``t`` of the original clip lands after the cuts (None if it was cut out)."""
+    acc = 0.0
+    for a, b in keep:
+        if t < a - 0.05:
+            return None
+        if t <= b + 0.05:
+            return acc + max(0.0, min(t, b) - a)
+        acc += b - a
+    return None
+
+
+def _silences(qid: str, src: Path, s: float, dur: float) -> list[tuple[float, float]]:
+    r = _sh(qid, ["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{s:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+                  "-vn", "-af", f"silencedetect=noise={SILENCE_DB}dB:d={SILENCE_MIN}", "-f", "null", "-"], timeout=600)
+    return parse_silences(r.stderr or "", dur)
+
+
+def mark_rects(png: Path, ox: int = 0, oy: int = 0) -> list[tuple[int, int, int, int]]:
+    """(x, y, w, h) of each separate band of visible pixels in a watermark overlay (logo + handle,
+    side logo…), so the hook can avoid them."""
+    from PIL import Image
+    with Image.open(png) as im:
+        alpha = im.convert("RGBA").getchannel("A")
+        w, h = alpha.size
+        rows = [alpha.crop((0, y, w, y + 1)).getbbox() for y in range(h)]
+    rects, run = [], None
+    for y, bb in enumerate(rows + [None]):
+        if bb and run is None:
+            run = [y, bb[0], bb[2]]
+        elif bb:
+            run[1], run[2] = min(run[1], bb[0]), max(run[2], bb[2])
+        elif run is not None:
+            rects.append((ox + run[1], oy + run[0], run[2] - run[1], y - run[0]))
+            run = None
+    return rects
+
+
+def hook_place(box: Optional[tuple[int, int, int, int]], text: str, kind: str,
+               marks: Optional[list[tuple[int, int, int, int]]] = None, position: str = "auto",
+               font: str = "Arial Black") -> tuple[int, int]:
+    """(ASS alignment, MarginV) for the hook, clear of TikTok's top bar, of the captions and of the
+    watermark. Auto: in the band above the picture when it's tall enough, else just inside its top."""
+    _, size, upper = hook_style(kind, ACCENTS[0], font)
+    height = len(wrap_hook(text, size, upper, font=font)) * int(size * 1.25) + 40
+    if position == "middle":
+        return 5, 0
+    if position == "bottom":                           # above the captions (MarginV 620) and TikTok's buttons
+        bottom = H - 900
+        for m in sorted(marks or [], key=lambda r: -r[1]):
+            if m[1] < bottom and m[1] + m[3] > bottom - height:
+                bottom = m[1] - 24
+        return 2, H - bottom
+    if position == "auto" and box and box[1] >= height + 200:   # wide band (whole-frame layout): just above the picture
+        align, bottom = 2, box[1] - 40
+        for m in sorted(marks or [], key=lambda r: -r[1]):
+            if m[1] < bottom and m[1] + m[3] > bottom - height:
+                bottom = m[1] - 24
+        return align, H - bottom
+    top = 300 if position == "top" else max(300, (box[1] + 50) if box else 300)
+    for m in sorted(marks or [], key=lambda r: r[1]):
+        if m[1] < top + height and m[1] + m[3] > top:
+            top = m[1] + m[3] + 24
+    return 8, top
+
+
+def _layout_chains(src_w: int, src_h: int, opts: dict[str, Any], vin: str,
+                   fps: Optional[int] = FPS) -> tuple[list[str], Optional[tuple[int, int, int, int]]]:
+    """ffmpeg filter chains that lay the footage out on the 9:16 frame (ending in [base]), and where
+    the real picture sits (None = the whole frame)."""
+    framing = resolve_framing(opts["framing"], src_w, src_h)
+    rate = f",fps={fps}" if fps else ""
+    if framing == "fill":
+        return [f"{vin}scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1{rate}[base]"], None
+    zoom = (opts.get("zoom") or DEFAULT_ZOOM) if framing == "zoom" else None
+    box = fit_box(src_w, src_h, zoom)
+    bx, by, fw, fh = box
+    # sized from the decoded frame, not the probe: some files report a coded size (1920x1088) that is
+    # a few pixels bigger than the picture, and a fixed crop of that size fails
+    crop = (f"crop=w='min(iw,trunc(ih*{ZOOMS[zoom]['aspect']}/2)*2)':h=ih," if zoom else "")
+    return [
+        f"{vin}split[a][b]",
+        f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=40,"
+        f"eq=brightness=-0.18:saturation=0.85,setsar=1{rate}[bg]",
+        f"[b]{crop}scale={fw}:{fh},setsar=1{rate}[fg]",
+        f"[bg][fg]overlay=x={bx}:y={by}[base]",
+    ], box
 
 
 def _render_clip(qid: str, src: Path, media: dict[str, Any], win: dict[str, Any], words: list[dict[str, Any]],
-                 opts: dict[str, Any], out_dir: Path, cid: str) -> None:
+                 opts: dict[str, Any], out_dir: Path, cid: str) -> float:
+    """Render one clip; returns its final length (shorter than the window when pauses were cut)."""
     s, e = win["start"], win["end"]
-    dur = max(0.5, e - s)
-    framing = resolve_framing(opts["framing"], media["w"], media["h"])
-    box = None                                           # where the real picture sits (None = whole frame)
-    if framing == "fill":
-        chains = [f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={FPS}[base]"]
-    else:
-        box = fit_box(media["w"], media["h"])
-        bx, by, fw, fh = box
-        chains = [
-            f"[0:v]split[a][b]",
-            f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},gblur=sigma=40,"
-            f"eq=brightness=-0.18:saturation=0.85,setsar=1,fps={FPS}[bg]",
-            f"[b]scale={fw}:{fh},setsar=1,fps={FPS}[fg]",
-            f"[bg][fg]overlay=x={bx}:y={by}[base]",
-        ]
+    src_dur = max(0.5, e - s)
+    keep = [(0.0, src_dur)]
+    if opts.get("tighten") and media["audio"]:
+        keep = keep_ranges(src_dur, _silences(qid, src, s, src_dur))
+    cut = len(keep) > 1 or keep[0] != (0.0, src_dur)
+    dur = sum(b - a for a, b in keep) if cut else src_dur
+    sel = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in keep)
+    vin = "[cv]" if cut else "[0:v]"
+    chains, box = _layout_chains(media["w"], media["h"], opts, vin)
     from backlot import branding
     # on the picture itself, never on the blurred band — so cropping the video can't remove it
     mark = branding.badge_for("clips", W, H, out_dir / f".{cid}_brand", box=box)
     fade = branding.fade_for("clips", dur)               # from black at the start, to black at the end
     vout = "[vf]" if fade else "[v]"
     pre = "[pre]" if mark else vout
-    captioned = False
+    if cut:   # drop the long pauses; captions follow the new timeline
+        chains.insert(0, f"[0:v]fps={FPS},select='{sel}',setpts=N/FRAME_RATE/TB[cv]")
+    rel = []
     if opts["captions"] != "none" and words:
-        rel = [{"start": w["start"] - s, "end": w["end"] - s, "w": w["w"]}
-               for w in words if w["start"] >= s - 0.05 and w["end"] <= e + 0.05]
-        if rel:
-            (out_dir / f"{cid}.ass").write_text(build_ass(rel, opts["captions"], opts["accent"], dur), encoding="utf-8")
-            chains.append(f"[base]ass={cid}.ass,format=yuv420p{pre}")
-            captioned = True
-    if not captioned:
+        for w in words:
+            if w["start"] >= s - 0.05 and w["end"] <= e + 0.05:
+                a, b = remap_time(w["start"] - s, keep), remap_time(w["end"] - s, keep)
+                if a is not None and b is not None and b > a:
+                    rel.append({"start": a, "end": b, "w": w["w"]})
+    hook = None
+    text = " ".join(str(win.get("hook") or "").split())
+    if text and (win.get("look") or opts.get("hook", DEFAULT_HOOK) != "none"):
+        look = hook_look(win.get("look"), opts.get("hook", DEFAULT_HOOK), opts.get("accent"))
+        marks = mark_rects(mark[0], mark[1], mark[2]) if mark else []
+        align, margin_v = hook_place(box, text, look["kind"], marks, look["position"], look["font"])
+        # with captions it's a 3-second opener; without speech it stays, so the clip has words on screen
+        hook = {"text": text, "kind": look["kind"], "font": look["font"], "color": look["color"],
+                "until": min(dur, HOOK_SECONDS) if rel else dur, "align": align, "margin_v": margin_v}
+    if rel or hook:
+        (out_dir / f"{cid}.ass").write_text(build_ass(rel, opts["captions"], opts["accent"], dur, hook), encoding="utf-8")
+        chains.append(f"[base]ass={cid}.ass,format=yuv420p{pre}")
+    else:
         chains.append(f"[base]format=yuv420p{pre}")
     if media["audio"]:
-        inputs = ["-ss", f"{s:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
+        inputs = ["-ss", f"{s:.3f}", "-t", f"{src_dur:.3f}", "-i", str(src)]
         afade = branding.fade_filters(fade, dur)[1] if fade else \
             f"afade=t=in:st=0:d=0.08,afade=t=out:st={max(0.0, dur - 0.2):.2f}:d=0.2"
-        chains.append(f"[0:a]aresample=48000,{afade}[aout]")
+        asel = f"aselect='{sel}',asetpts=N/SR/TB," if cut else ""
+        chains.append(f"[0:a]{asel}aresample=48000,{afade}[aout]")
     else:
-        inputs = ["-ss", f"{s:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+        inputs = ["-ss", f"{s:.3f}", "-t", f"{src_dur:.3f}", "-i", str(src),
                   "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
         chains.append("[1:a]anull[aout]")
     if mark:
@@ -759,21 +1193,316 @@ def _render_clip(qid: str, src: Path, media: dict[str, Any], win: dict[str, Any]
               "-frames:v", "1", "-vf", "scale=360:-2", f"{cid}.jpg"], cwd=out_dir, timeout=120)
     if mark:
         shutil.rmtree(mark[0].parent, ignore_errors=True)
+    return dur
+
+
+PREVIEW_WORDS = ["This", "is", "how", "captions", "look"]
+_thumbs: dict[str, bytes] = {}
+
+
+def youtube_thumb(video_id: str) -> Optional[bytes]:
+    """The video's YouTube thumbnail (kept in memory for the page's previews, never on disk)."""
+    if not re.fullmatch(r"[\w-]{11}", video_id or ""):
+        return None
+    if video_id in _thumbs:
+        return _thumbs[video_id]
+    import requests
+    for name in ("maxresdefault", "hqdefault"):
+        try:
+            r = requests.get(f"https://i.ytimg.com/vi/{video_id}/{name}.jpg", timeout=10)
+        except requests.RequestException:
+            return None
+        if r.status_code == 200 and len(r.content) > 2000:
+            _thumbs[video_id] = r.content
+            while len(_thumbs) > 8:
+                _thumbs.pop(next(iter(_thumbs)))
+            return r.content
+    return None
+
+
+def preview_jpg(form: dict[str, Any], image: Optional[bytes] = None, hook_text: str = "", width: int = 540) -> bytes:
+    """One frame laid out exactly like a clip (framing, zoom, captions, hook, watermark) — made with the
+    same filters as the real render, in a temporary folder that is deleted right after."""
+    import io
+    import tempfile
+    from PIL import Image
+    from backlot import branding
+    opts = _clean_form({k: v for k, v in form.items() if k != "scenes"})
+    with tempfile.TemporaryDirectory(prefix="owlcut-preview-") as tmp:
+        t = Path(tmp)
+        pic = None
+        if image:
+            try:
+                pic = Image.open(io.BytesIO(image)).convert("RGB")
+                pic.thumbnail((1920, 1920))
+            except Exception:
+                pic = None
+        if pic is None:
+            pic = branding._demo_picture(1920, 1080).convert("RGB")
+        pic.save(t / "frame.png")
+        chains, box = _layout_chains(pic.width, pic.height, opts, "[0:v]", fps=None)
+        mark = branding.badge_for("clips", W, H, t, box=box)
+        words = []
+        if opts["captions"] != "none":
+            words = [{"start": i * 0.4, "end": i * 0.4 + 0.35, "w": w} for i, w in enumerate(PREVIEW_WORDS)]
+        hook = None
+        text = " ".join(str(hook_text or "").split())[:80]
+        if text and opts["hook"] != "none":
+            marks = mark_rects(mark[0], mark[1], mark[2]) if mark else []
+            align, margin_v = hook_place(box, text, opts["hook"], marks)
+            hook = {"text": text, "kind": opts["hook"], "until": 5.0, "align": align, "margin_v": margin_v, "fade": False}
+        pre = "[pre]" if mark else "[v]"
+        if words or hook:
+            (t / "p.ass").write_text(build_ass(words, opts["captions"], opts["accent"], 5.0, hook), encoding="utf-8")
+            chains.append(f"[base]ass=p.ass{pre}")
+        else:
+            chains.append(f"[base]null{pre}")
+        inputs = ["-i", "frame.png"]
+        if mark:
+            inputs += ["-i", str(mark[0])]
+            chains.append(f"[pre][1:v]overlay={mark[1]}:{mark[2]}:format=auto[v]")
+        chains.append(f"[v]scale={width}:-2,format=yuvj420p[out]")
+        (t / "p.filter").write_text(";\n".join(chains), encoding="utf-8")
+        r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *inputs, "-/filter_complex", "p.filter",
+                            "-map", "[out]", "-frames:v", "1", "-q:v", "3", "p.jpg"],
+                           cwd=t, capture_output=True, text=True, timeout=60)
+        if r.returncode != 0 or not (t / "p.jpg").is_file():
+            raise RuntimeError(f"preview failed: {r.stderr.strip()[-300:]}")
+        return (t / "p.jpg").read_bytes()
+
+
+SOURCE_DIRS_FILE = QUICK_DIR.parent / "source_dirs.json"   # folders where originals were found before
+VOLUMES = Path("/Volumes")
+
+
+def _remembered_dirs() -> list[str]:
+    try:
+        data = json.loads(SOURCE_DIRS_FILE.read_text(encoding="utf-8"))
+        return [d for d in data if isinstance(d, str)] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _remember_dir(folder: Path) -> None:
+    dirs = [str(folder)] + [d for d in _remembered_dirs() if d != str(folder)]
+    try:
+        SOURCE_DIRS_FILE.write_text(json.dumps(dirs[:20], indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _scan_volumes(name: str, deadline: float, max_depth: int = 7) -> list[str]:
+    """External drives that Spotlight hasn't indexed (or doesn't index): a bounded walk by file name."""
+    hits: list[str] = []
+    try:
+        vols = [v for v in VOLUMES.iterdir() if v.is_dir() and not v.is_symlink()]
+    except OSError:
+        return hits
+    for vol in vols:
+        base = len(vol.parts)
+        for root, dirs, files in os.walk(vol, onerror=lambda e: None):
+            if time.time() > deadline:
+                return hits
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("System", "Library", "private")]
+            if len(Path(root).parts) - base >= max_depth:
+                dirs[:] = []
+            if name in files:
+                hits.append(os.path.join(root, name))
+    return hits
+
+
+def find_original(src_info: dict[str, Any]) -> Path:
+    """The user's own copy of an uploaded video (OwlCut deletes its copy after cutting): found by file
+    name — folders where originals were before, Spotlight, then external drives — and checked by
+    length, so a different file with the same name isn't used."""
+    name = str(src_info.get("name") or "")
+    if not name:
+        raise ValueError("This production doesn't know the name of the original file.")
+    want = float(src_info.get("duration") or 0)
+
+    def match(cands: list[str]) -> Optional[Path]:
+        for f in cands:
+            path = Path(f)
+            if path.name != name or not path.is_file() or QUICK_DIR in path.parents:
+                continue
+            try:
+                got = _probe(path)["duration"]
+            except Exception:
+                continue
+            if not want or abs(got - want) < 1.5:
+                _remember_dir(path.parent)
+                return path
+        return None
+
+    hit = match([str(Path(d) / name) for d in _remembered_dirs()])
+    if hit:
+        return hit
+    found: list[str] = []
+    try:
+        q = name.replace("\\", "\\\\").replace("'", "\\'")
+        r = subprocess.run(["mdfind", f"kMDItemFSName == '{q}'"], capture_output=True, text=True, timeout=20)
+        found = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    hit = match(found) or match(_scan_volumes(name, time.time() + 45))
+    if hit:
+        return hit
+    raise ValueError(f"The original video \u201c{name}\u201d wasn't found on this Mac or on a connected drive "
+                     "(OwlCut deletes its own copy after cutting). Connect the drive it's on, or put the file back "
+                     "in any folder (e.g. Documents), and try again.")
+
+
+def remove_captions(qid: str, cid: str) -> dict[str, Any]:
+    """Render one clip again without the burned-in captions (they can't be erased from the video itself)."""
+    return rerender(qid, cid, captions_off=True)
+
+
+def set_hook(qid: str, cid: str, text: str, look: Any = None) -> dict[str, Any]:
+    """Render one clip again with ``text`` as the on-screen hook of its first seconds ("" removes it),
+    in ``look`` ({kind, font, position, color}; None keeps the clip's current look)."""
+    text = " ".join(str(text or "").split())[:80]
+    return rerender(qid, cid, hook=text, look=look)
+
+
+def current_look(doc: dict[str, Any], clip: dict[str, Any]) -> dict[str, str]:
+    o = doc.get("options") or {}
+    return hook_look(clip.get("hook_look"), o.get("hook", DEFAULT_HOOK), o.get("accent") or "")
+
+
+def hook_preview_jpg(qid: str, cid: str, text: str, look: Any, width: int = 540) -> bytes:
+    """A still of the finished clip with this hook drawn on it, placed as the render would place it.
+    The frame is taken after the current hook's first 3 seconds, so the old one doesn't show
+    (a clip whose hook stays on screen the whole time shows it underneath — the note says so)."""
+    import tempfile
+    doc = _read(qid)
+    clip = next((c for c in doc.get("clips") or [] if c["id"] == cid), None)
+    if clip is None:
+        raise KeyError(cid)
+    video = _dir(qid) / "clips" / f"{cid}.mp4"
+    if not video.is_file():
+        raise KeyError(cid)
+    look = hook_look(look, (doc.get("options") or {}).get("hook", DEFAULT_HOOK), (doc.get("options") or {}).get("accent") or "")
+    text = " ".join(str(text or "").split())[:80]
+    src = doc.get("source") or {}
+    opts = doc["options"]
+    _, box = _layout_chains(int(src.get("width") or 1920), int(src.get("height") or 1080), opts, "[0:v]", fps=None)
+    from backlot import branding
+    with tempfile.TemporaryDirectory(prefix="owlcut-hookpv-") as tmp:
+        t = Path(tmp)
+        mark = branding.badge_for("clips", W, H, t / "brand", box=box)
+        marks = mark_rects(mark[0], mark[1], mark[2]) if mark else []
+        at = min(max(0.0, float(clip.get("duration") or 4) - 0.2), HOOK_SECONDS + 0.6)
+        vf = f"scale={W}:{H}"
+        if text:
+            align, margin_v = hook_place(box, text, look["kind"], marks, look["position"], look["font"])
+            hook = {"text": text, "kind": look["kind"], "font": look["font"], "color": look["color"],
+                    "until": 5.0, "align": align, "margin_v": margin_v, "fade": False}
+            (t / "h.ass").write_text(build_ass([], "none", opts.get("accent") or ACCENTS[0], 5.0, hook), encoding="utf-8")
+            vf += ",setpts=PTS-STARTPTS,ass=h.ass"
+        out = t / "p.jpg"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{at:.2f}", "-i", str(video), "-frames:v", "1",
+                        "-vf", f"{vf},scale={width}:-2", "-q:v", "3", str(out)],
+                       cwd=t, check=True, capture_output=True, timeout=60)
+        return out.read_bytes()
+
+
+def _window_words(qid: str, src: Path, start: float, end: float, work: Path) -> list[dict[str, Any]]:
+    """The speech of [start, end] of ``src`` with times on the source's timeline (for the captions)."""
+    wav = work / "speech.wav"
+    _sh(qid, ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{max(0.5, end - start):.3f}",
+              "-i", str(src), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)])
+    _, words = _transcribe(qid, wav, end - start, work / "speech.json", report=False)
+    return [{"start": w["start"] + start, "end": w["end"] + start, "w": w["w"]} for w in words]
+
+
+def rerender(qid: str, cid: str, captions_off: bool = False, hook: Optional[str] = None,
+             look: Any = None) -> dict[str, Any]:
+    """Render one finished clip again, from the same stretch of YouTube or of the user's original file:
+    without captions (``captions_off``) and/or with a new hook (``hook``; None keeps the current one).
+    The new clip replaces the old one here and in OwlCutVideos. Nothing extra is kept."""
+    doc = _read(qid)
+    clips = doc.get("clips") or []
+    idx = next((i for i, c in enumerate(clips) if c["id"] == cid), None)
+    if idx is None:
+        raise KeyError(cid)
+    clip = clips[idx]
+    if doc.get("status") == "running":
+        raise ValueError("This production is still being made — wait for it to finish.")
+    had_caps = clip.get("captions", doc["options"].get("captions")) != "none"
+    if captions_off and not had_caps:
+        raise ValueError("This clip has no captions.")
+    scenes = doc["options"].get("scenes") or []
+    old_hook = clip.get("hook")
+    if old_hook is None:
+        old_hook = (scenes[idx].get("title") or "") if doc["options"].get("mode") == "manual" and idx < len(scenes) else ""
+    new_hook = old_hook if hook is None else hook
+    new_look = hook_look(look) if isinstance(look, dict) else clip.get("hook_look")
+    if not _run_lock.acquire(blocking=False):
+        raise ValueError("Another production is running — try again when it finishes.")
+    d = _dir(qid)
+    work = d / f"_redo_{cid}"
+    try:
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        src_info = doc["source"]
+        caps = "none" if captions_off or not had_caps else doc["options"].get("captions") or "none"
+        opts = dict(doc["options"], captions=caps)
+        if new_hook and opts.get("hook", DEFAULT_HOOK) == "none":
+            opts["hook"] = DEFAULT_HOOK                  # the clip was made without hooks: use the default look
+        start, end = float(clip["start"]), float(clip["end"])
+        if src_info.get("type") == "youtube":
+            src = _download_section(qid, src_info["url"], work, "section", start, end)
+            media = _probe(src)
+            win_start, win_end = 0.0, min(end - start, media["duration"] or (end - start))
+        else:
+            src = find_original(src_info)
+            media = _probe(src)
+            win_start, win_end = start, min(end, media["duration"] or end)
+        words = _window_words(qid, src, win_start, win_end, work) if caps != "none" and media["audio"] else []
+        dur = _render_clip(qid, src, media, {"start": win_start, "end": win_end, "hook": new_hook,
+                                             "look": new_look}, words, opts, work, cid)
+        for ext in ("mp4", "jpg"):
+            (work / f"{cid}.{ext}").replace(d / "clips" / f"{cid}.{ext}")
+        ass = work / f"{cid}.ass"
+        if ass.is_file():
+            ass.replace(d / "clips" / f"{cid}.ass")
+        else:
+            (d / "clips" / f"{cid}.ass").unlink(missing_ok=True)
+        doc = _read(qid)
+        for c in doc.get("clips") or []:
+            if c["id"] == cid:
+                c.update(duration=round(dur, 2), rendered_at=time.time(), hook=new_hook, hook_look=new_look,
+                         size=(d / "clips" / f"{cid}.mp4").stat().st_size)
+                if caps == "none":
+                    c["captions"] = "none"
+        _write(qid, doc)
+        export(qid)
+        return _public(_read(qid))
+    except Cancelled:
+        raise ValueError("Cancelled.")
+    except RuntimeError as e:
+        raise ValueError(f"Couldn't render the clip again: {e}")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        _run_lock.release()
 
 
 def bundle_zip(qid: str) -> Path:
-    """All clips in one .zip on disk (rebuilt when clips changed). Videos are
-    already compressed, so they are stored, not deflated."""
+    """All clips in one .zip, built in a temporary folder outside the project for one download
+    (the caller deletes it after sending). Videos are already compressed, so they are stored, not deflated."""
+    import tempfile
     import zipfile
     doc = _read(qid)
     d = _dir(qid)
     clips = [c for c in doc.get("clips") or [] if (d / "clips" / f"{c['id']}.mp4").is_file()]
     if not clips:
         raise KeyError("no clips")
-    out = d / "clips.zip"
-    newest = max((d / "clips" / f"{c['id']}.mp4").stat().st_mtime for c in clips)
-    if out.is_file() and out.stat().st_mtime >= newest:
-        return out
+    tmpdir = Path(tempfile.mkdtemp(prefix="owlcut-zip-"))
+    out = tmpdir / f"{qid}.zip"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+        for c in clips:
+            z.write(d / "clips" / f"{c['id']}.mp4", f"{c['id']} - {_slug(c.get('title') or c['id'])}.mp4")
+    return out
     tmp = d / f"clips.zip.{uuid.uuid4().hex[:6]}.tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
         for c in clips:

@@ -19,7 +19,8 @@ export const ICONS = {
   youtube: svg('<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="m10.5 9.5 4 2.5-4 2.5z" fill="currentColor"/>'),
   play: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1.2v9.6L10.4 6z" fill="currentColor"/></svg>',
   // OwlCut mark: an owl face — ear tufts, two eyes, a beak.
-  owl: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5 7.5 8h9L20 5.5V14a8 8 0 0 1-16 0z" fill="currentColor" opacity=".18"/><path d="M4 5.5 7.5 8h9L20 5.5V14a8 8 0 0 1-16 0z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="8.8" cy="12.2" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="15.2" cy="12.2" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8.8" cy="12.2" r="1" fill="currentColor"/><circle cx="15.2" cy="12.2" r="1" fill="currentColor"/><path d="m12 14.6-1 1.6h2z" fill="currentColor"/></svg>',
+  // owl with a play button for one eye: the eyes and beak are holes, so the mark's background shows through
+  owl: '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill-rule="evenodd" d="M9 9l7 6h16l7-6v17c0 9.4-6.7 15.5-15 15.5S9 35.4 9 26zM11.3 23a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0zM24.3 23a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0zM24 28.5l-2.2 3.2h4.4z" fill="currentColor"/><circle cx="17.5" cy="23" r="2.6" fill="currentColor"/><path d="M28.4 19.6v6.8l5.6-3.4z" fill="currentColor"/></svg>',
 };
 
 const NAV = [
@@ -56,6 +57,20 @@ function themeButton() {
   btn.addEventListener("click", () => { setTheme(getTheme() === "light" ? "dark" : "light"); paint(); });
   paint();
   return btn;
+}
+
+// browser-tab icon: the same owl on the brand colour
+const FAVICON = "data:image/svg+xml," + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#5BC0DE"/>'
+  + `<g transform="translate(2.4 1.2) scale(.9)" color="#0B132B"><path fill-rule="evenodd" d="M9 9l7 6h16l7-6v17c0 9.4-6.7 15.5-15 15.5S9 35.4 9 26zM11.3 23a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0zM24.3 23a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0zM24 28.5l-2.2 3.2h4.4z" fill="currentColor"/><circle cx="17.5" cy="23" r="2.6" fill="currentColor"/><path d="M28.4 19.6v6.8l5.6-3.4z" fill="currentColor"/></g></svg>`);
+
+function setFavicon() {
+  if (document.querySelector('link[rel="icon"]')) return;
+  const link = document.createElement("link");
+  link.rel = "icon";
+  link.type = "image/svg+xml";
+  link.href = FAVICON;
+  document.head.append(link);
 }
 
 function buildBar() {
@@ -117,6 +132,7 @@ function mount() {
   // under a different cache-busting URL); only the first one mounts.
   if (document.querySelector(".appbar")) return;
   document.documentElement.dataset.theme = getTheme();
+  setFavicon();
   const main = document.querySelector("main, .wrap");
   if (main && !main.id) main.id = "conteudo";
   const skip = document.createElement("a");

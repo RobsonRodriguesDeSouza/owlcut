@@ -117,11 +117,28 @@
             <div class="seg" id="modeSeg"></div>
             <div class="help" id="modeHelp"></div>
           </fieldset>
+          <div class="field full scenes" id="scenesField" hidden>
+            <span class="label">Your scenes</span>
+            <div class="sc-player">
+              <div class="sc-yt" id="scYT"></div>
+              <video id="scVideo" controls playsinline preload="metadata" hidden></video>
+              <div class="sc-empty" id="scEmpty">Read the YouTube link above (or pick the file) and the player opens here.</div>
+            </div>
+            <div class="sc-bar">
+              <span class="sc-now mono" id="scNow" aria-live="off">–:––</span>
+              <button class="btn small primary" type="button" id="scStart">Mark start</button>
+              <button class="btn small" type="button" id="scEnd">Mark end · add scene</button>
+              <span class="sc-state" id="scState"></span>
+            </div>
+            <div class="form-error" id="scError" role="alert"></div>
+            <ol class="sc-list" id="scList"></ol>
+            <div class="help">Each scene becomes one clip, in this order (1–90 s each, up to 20). Fine-tune with − / +, or type the times. From YouTube, only these stretches are downloaded.</div>
+          </div>
           <fieldset class="field full" id="countField">
             <legend>How many clips</legend>
             <div class="seg" id="countSeg"></div>
           </fieldset>
-          <fieldset class="field full">
+          <fieldset class="field full" id="lengthField">
             <legend>Length of each clip</legend>
             <div class="seg" id="lengthSeg"></div>
           </fieldset>
@@ -135,10 +152,21 @@
 
       <section class="form-section local-only" hidden>
         <h2><span class="step">3</span>Look</h2>
+        <div class="look-wrap">
+        <aside class="look-preview" aria-label="Preview">
+          <div class="lp-phone"><img id="lpImg" alt="How a clip will look with these settings"><span class="lp-busy" id="lpBusy" hidden></span></div>
+          <p class="lp-note" id="lpNote"></p>
+          <button type="button" class="btn small" id="lpFrame" hidden>Use the frame on the player</button>
+        </aside>
         <div class="fields">
           <fieldset class="field full">
             <legend>Framing (9:16)</legend>
             <div class="seg" id="framingSeg"></div>
+          </fieldset>
+          <fieldset class="field full" id="zoomField">
+            <legend>Zoom on wide videos</legend>
+            <div class="seg" id="zoomSeg"></div>
+            <div class="help" id="zoomHelp"></div>
           </fieldset>
           <fieldset class="field full">
             <legend>Captions</legend>
@@ -148,6 +176,15 @@
             <legend>Highlight colour</legend>
             <div class="swatches" id="qaccentSeg"></div>
           </fieldset>
+          <fieldset class="field full" id="hookField" hidden>
+            <legend>Hook — the scene title big at the top</legend>
+            <div class="seg" id="hookSeg"></div>
+            <div class="help">Shown in the first 3 seconds (the whole clip when the scene has no speech). Write each title as a hook: <i>“Nobody saw this coming”</i> grabs more than <i>“Plane scene”</i>. Scenes without a title get no hook.</div>
+          </fieldset>
+          <div class="field full">
+            <label class="check"><input type="checkbox" id="tighten" checked> Cut long pauses <small>silences over 0.8 s are shortened, so the clip moves faster</small></label>
+          </div>
+        </div>
         </div>
       </section>
 
@@ -209,6 +246,7 @@
         <li><b>Cuts on whole sentences</b> — the best moments by pace, energy and few pauses, or the whole video in parts.</li>
         <li><b>Renders 9:16 clips</b> with word-by-word captions burned in.</li>
         <li><b>You download</b> the ones you like — no Claude usage at all.</li>
+        <li><b>Nothing extra is kept:</b> the original video is deleted when the clips are done (cutting it again downloads it again).</li>
       </ol>
       <ol class="steps-list agent-only">
         <li><b>Downloads (or receives) and transcribes</b> the video, timing every word.</li>

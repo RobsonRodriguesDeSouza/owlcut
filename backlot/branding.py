@@ -521,7 +521,11 @@ def list_samples() -> list[dict[str, str]]:
     try:
         from backlot import quickclips
         for q in quickclips.list_all()[:8]:
-            for c in quickclips.get(q["id"]).get("clips", [])[:3]:
+            doc = quickclips.get(q["id"])
+            src = quickclips._dir(q["id"]) / ((doc.get("source") or {}).get("path") or "")
+            if not src.is_file():                        # the original was cleaned up: no frames to show
+                continue
+            for c in doc.get("clips", [])[:3]:
                 out.append({"id": f"quick:{q['id']}:{c['id']}", "label": f"{q.get('title') or q['id']} · {c.get('title') or c['id']}"[:80]})
     except Exception as exc:
         log.warning("preview samples: %s", exc)
@@ -587,9 +591,12 @@ def _scene(kind: str, pic):
         return frame, box, ranking.HEADER_H
     if not wide:
         return cover(pic, W, H).convert("RGBA"), None, 0
-    box = quickclips.fit_box(pic.width, pic.height)
+    zoom = quickclips.DEFAULT_ZOOM                       # wide clips are zoomed by default (framing "auto")
+    box = quickclips.fit_box(pic.width, pic.height, zoom)
+    cw, ch = quickclips.zoom_crop(pic.width, pic.height, zoom)
+    left = (pic.width - cw) // 2
     frame = blurred(pic, W, H)
-    frame.paste(pic.resize(box[2:], Image.LANCZOS), box[:2])
+    frame.paste(pic.crop((left, 0, left + cw, ch)).resize(box[2:], Image.LANCZOS), box[:2])
     return frame.convert("RGBA"), box, 0
 
 

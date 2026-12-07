@@ -1,6 +1,5 @@
 import { el, getJSON, subscribe, thumbURL } from "/ui/lib.js";
 import { postJSON } from "/ui/create-lib.js";
-import { ICONS } from "/ui/shell.js";
 
 const grid = document.getElementById("grid");
 const staticSuffix = new URLSearchParams(location.search).has("static") ? "?static=1" : "";
@@ -37,17 +36,6 @@ function ago(epochSeconds) {
   return d === 1 ? "yesterday" : `${d} days ago`;
 }
 
-function startTiles() {
-  const row = document.getElementById("startRow");
-  const tile = (href, icon, title, text) => {
-    const a = el("a", { class: "start-tile", href });
-    return html(a, `<span class="ic">${ICONS[icon]}</span><span><b>${title}</b><span>${text}</span></span><span class="go">${ICONS.arrow}</span>`);
-  };
-  row.append(
-    tile("/clips", "scissors", "Clips from a long video", "Paste a YouTube link or upload a file and get the best moments as vertical clips with captions."),
-    tile("/new", "plus", "New video from a topic", "Script, narration, scenes and render, made by the agent."),
-  );
-}
 
 function miniRail(states) {
   const rail = el("div", { class: "mini-rail", "aria-hidden": "true" });
@@ -336,6 +324,7 @@ async function reopenJob(j) {
 }
 
 let lastJobs = [];
+let lastOpenKey = null;
 async function fetchAll() {
   const [jobs, quick] = await Promise.all([getJSON("/api/jobs"), getJSON("/api/quickclips").catch(() => [])]);
   const dayAgo = Date.now() / 1000 - 86400;
@@ -347,6 +336,10 @@ async function renderJobs() {
   let jobs = lastJobs;
   try { jobs = lastJobs = await fetchAll(); } catch { /* keep last */ }
   const open = jobs.filter((j) => OPEN.includes(j.status) || closing.has(j.id));
+  // a production that just finished moves into the Clips list
+  const openKey = open.map((j) => j.id).sort().join(",");
+  if (lastOpenKey !== null && openKey !== lastOpenKey) renderProds().catch(console.error);
+  lastOpenKey = openKey;
   const list = document.getElementById("prodList");
   document.getElementById("inprog").hidden = open.length === 0;
   document.getElementById("inprogCount").textContent = open.length === 1 ? "1 production" : `${open.length} productions`;
@@ -359,21 +352,64 @@ async function renderJobs() {
   const changed = nextCancelled.size !== cancelledProjects.size || [...nextCancelled].some((x) => !cancelledProjects.has(x));
   cancelledProjects = nextCancelled;
   if (changed && document.querySelector(".lib-card")) render().catch(console.error);   // refresh the badges
+}
 
-  // recently finished — quick links, last 24 h (cancelled ones have their own list)
-  const box = document.getElementById("jobs");
-  const dayAgo = Date.now() / 1000 - 86400;
-  const recent = jobs.filter((j) => !OPEN.includes(j.status) && j.status !== "closed" && (j.updated_at || 0) > dayAgo).slice(0, 6);
-  box.innerHTML = "";
-  for (const j of recent) {
-    box.append(el("a", { class: "job-pill", href: jobHref(j) },
-      el("span", { class: `status ${j.status}` }, el("span", { class: "dot" }), JOB_STATUS[j.status] || j.status),
-      el("span", {}, j.title || j.id)));
+// ---- Clips: every clips production and ranking, as a list ------------------
+
+const prodDate = (t) => (t ? new Date(t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "");
+
+async function publishProd(p, btn) {
+  if (p.kind === "clips") { location.href = `/publish/${encodeURIComponent(p.id)}`; return; }
+  btn.setAttribute("aria-disabled", "true");
+  btn.textContent = "Saving…";
+  document.getElementById("prodsError").textContent = "";
+  try {
+    const base = p.kind === "ranking" ? "/api/rankings" : "/api/quickclips";
+    await postJSON(`${base}/${encodeURIComponent(p.id)}/save`, {});      // Publish lists what's in OwlCutVideos
+    location.href = "/publish";
+  } catch (e) {
+    document.getElementById("prodsError").textContent = e.message;
+    btn.removeAttribute("aria-disabled");
+    btn.textContent = "Publish";
   }
+}
+
+function prodRow(p) {
+  const thumb = p.thumb
+    ? el("img", { class: "pl-thumb", src: p.thumb, alt: "", loading: "lazy" })
+    : el("span", { class: "pl-thumb pl-thumb-empty" });
+  if (p.thumb) thumb.addEventListener("error", () => thumb.replaceWith(el("span", { class: "pl-thumb pl-thumb-empty" })));
+  const unit = p.unit === "entries" ? (p.count === 1 ? "entry" : "entries") : (p.count === 1 ? "clip" : "clips");
+  const pub = el("button", { class: "btn small", type: "button" }, "Publish");
+  pub.addEventListener("click", () => { if (pub.getAttribute("aria-disabled") !== "true") publishProd(p, pub); });
+  return el("div", { class: "pl-row", role: "listitem" },
+    el("a", { class: "pl-thumb-link", href: p.open, tabindex: "-1", "aria-hidden": "true" }, thumb),
+    el("div", { class: "pl-main" },
+      el("a", { class: "pl-title", href: p.open }, p.theme),
+      el("span", { class: `pl-status ${p.status}` }, p.status === "done" ? "Done" : "Stopped with an error")),
+    el("div", { class: "pl-n" }, el("b", {}, String(p.count)), ` ${unit}`),
+    el("div", {}, el("span", { class: "pl-chip" }, p.engine)),
+    el("div", { class: "pl-date" }, prodDate(p.created_at)),
+    el("div", { class: "pl-act" }, el("a", { class: "btn small", href: p.open }, "Open"), p.status === "done" ? pub : null));
+}
+
+async function renderProds() {
+  let prods;
+  try { prods = await getJSON("/api/library/productions"); } catch { return; }
+  const sec = document.getElementById("prods");
+  sec.hidden = prods.length === 0;
+  const clips = prods.filter((p) => p.unit === "clips").reduce((a, p) => a + p.count, 0);
+  const n = prods.length;
+  document.getElementById("prodsCount").textContent =
+    `${n} ${n === 1 ? "production" : "productions"}${clips ? ` · ${clips} ${clips === 1 ? "clip" : "clips"}` : ""}`;
+  const list = document.getElementById("prodsList");
+  list.innerHTML = "";
+  for (const p of prods) list.append(prodRow(p));
 }
 
 async function render() {
   await renderJobs();
+  await renderProds();
   const projects = await getJSON("/api/projects");
   document.getElementById("count").textContent = projects.length === 1 ? "1 project" : `${projects.length} projects`;
   grid.innerHTML = "";
@@ -381,7 +417,6 @@ async function render() {
   for (const p of projects) grid.append(card(p));
 }
 
-startTiles();
 render().catch(console.error);
 document.getElementById("ddGo").addEventListener("click", runDelete);
 document.getElementById("deleteAllBtn").addEventListener("click", () => { if (lastCancelled.length) openDelete(lastCancelled); });
