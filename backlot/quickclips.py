@@ -199,7 +199,7 @@ def get(qid: str) -> dict[str, Any]:
 
 
 def export(qid: str):
-    """Mirror the rendered clips into ~/Documents/OwlCutVideos/Clips/<title>_<date-time>/."""
+    """Mirror the rendered clips into ~/Movies/OwlCutVideos/Clips/<title>_<date-time>/."""
     from backlot import exports
     try:
         d = _dir(qid)
@@ -489,10 +489,12 @@ def _pipeline(qid: str) -> None:
     for i, w in enumerate(windows, 1):
         cid = f"q{i:02d}"
         _progress(qid, "render", i - 1, len(windows), f"Rendering clip {i} of {len(windows)}…")
-        out_dur = _render_clip(qid, src, media, w, words, opts, out_dir, cid)
+        info: dict[str, Any] = {}
+        out_dur = _render_clip(qid, src, media, dict(w, hook=""), words, opts, out_dir, cid, info)
         clip = {"id": cid, "start": round(w["start"], 2), "end": round(w["end"], 2),
                 "duration": round(out_dur, 2), "title": w["title"], "transcript": w["text"],
                 "score": w.get("score"), "rendered_at": time.time(),
+                "hook": "", "hook_burned": False, "spoken": info.get("spoken", False),
                 "size": (out_dir / f"{cid}.mp4").stat().st_size}
         clips.append(clip)
         _update(qid, clips=clips)
@@ -542,11 +544,15 @@ def _pipeline_scenes(qid: str, d: Path, doc: dict[str, Any]) -> None:
         text = " ".join(w["w"] for w in words).strip()
         title = sc.get("title") or (_title_from(text) if text else f"Scene {i}")
         _progress(qid, "render", i - 1, n, f"Rendering clip {i} of {n}…")
-        out_dur = _render_clip(qid, src, media, {"start": win_start, "end": win_end, "hook": sc.get("title") or ""},
-                               words, opts, out_dir, cid)
+        # the clip is rendered clean: the scene title is kept as its hook and drawn on when publishing
+        info: dict[str, Any] = {}
+        out_dur = _render_clip(qid, src, media, {"start": win_start, "end": win_end, "hook": ""},
+                               words, opts, out_dir, cid, info)
         clips.append({"id": cid, "start": sc["start"],
                       "end": round(sc["start"] + dur, 2), "duration": round(out_dur, 2), "title": title,
                       "transcript": text, "score": None, "rendered_at": time.time(),
+                      "hook": (sc.get("title") or "") if opts.get("hook", DEFAULT_HOOK) != "none" else "",
+                      "hook_burned": False, "spoken": info.get("spoken", False),
                       "size": (out_dir / f"{cid}.mp4").stat().st_size})
         _update(qid, clips=clips)
         export(qid)
@@ -912,11 +918,11 @@ def hook_style(kind: str, accent: str, font: str = "Arial Black") -> tuple[str, 
 
 
 def hook_event(text: str, kind: str, until: float, align: int, margin_v: int, fade: bool = True,
-               font: str = "Arial Black") -> str:
+               font: str = "Arial Black", start: float = 0.0) -> str:
     _, size, upper = hook_style(kind, ACCENTS[0], font)
     lines = wrap_hook(_ass_escape(text.upper() if upper else text), size, upper, font=font)
     fx = "\\fad(150,250)" if fade else ""
-    return (f"Dialogue: 1,{_ass_time(0)},{_ass_time(until)},Hook,,0,0,{margin_v},,"
+    return (f"Dialogue: 1,{_ass_time(start)},{_ass_time(until)},Hook,,0,0,{margin_v},,"
             f"{{\\an{align}{fx}}}" + "\\N".join(lines))
 
 
@@ -945,7 +951,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     lines = []
     if hook:
         lines.append(hook_event(hook["text"], hook["kind"], hook["until"], hook["align"], hook["margin_v"],
-                                hook.get("fade", True), hook.get("font") or "Arial Black"))
+                                hook.get("fade", True), hook.get("font") or "Arial Black", hook.get("start", 0.0)))
     accent_c = _ass_color(accent)
     chunks = caption_chunks(words)
     for ci, ch in enumerate(chunks):
@@ -1123,8 +1129,9 @@ def _layout_chains(src_w: int, src_h: int, opts: dict[str, Any], vin: str,
 
 
 def _render_clip(qid: str, src: Path, media: dict[str, Any], win: dict[str, Any], words: list[dict[str, Any]],
-                 opts: dict[str, Any], out_dir: Path, cid: str) -> float:
-    """Render one clip; returns its final length (shorter than the window when pauses were cut)."""
+                 opts: dict[str, Any], out_dir: Path, cid: str, info: Optional[dict[str, Any]] = None) -> float:
+    """Render one clip; returns its final length (shorter than the window when pauses were cut).
+    ``info`` gets ``spoken``: whether the clip has captions (then a hook only opens it, else it stays)."""
     s, e = win["start"], win["end"]
     src_dur = max(0.5, e - s)
     keep = [(0.0, src_dur)]
@@ -1150,6 +1157,8 @@ def _render_clip(qid: str, src: Path, media: dict[str, Any], win: dict[str, Any]
                 a, b = remap_time(w["start"] - s, keep), remap_time(w["end"] - s, keep)
                 if a is not None and b is not None and b > a:
                     rel.append({"start": a, "end": b, "w": w["w"]})
+    if info is not None:
+        info["spoken"] = bool(rel)
     hook = None
     text = " ".join(str(win.get("hook") or "").split())
     if text and (win.get("look") or opts.get("hook", DEFAULT_HOOK) != "none"):
@@ -1357,11 +1366,66 @@ def remove_captions(qid: str, cid: str) -> dict[str, Any]:
     return rerender(qid, cid, captions_off=True)
 
 
+def clip_hook(doc: dict[str, Any], clip: dict[str, Any]) -> str:
+    """The clip's hook text: set by the user, else (older scene clips) the title of its scene."""
+    hook = clip.get("hook")
+    opts = doc.get("options") or {}
+    if hook is None and opts.get("mode") == "manual" and opts.get("hook", DEFAULT_HOOK) != "none":
+        clips = doc.get("clips") or []
+        idx = next((i for i, c in enumerate(clips) if c.get("id") == clip.get("id")), -1)
+        scenes = opts.get("scenes") or []
+        hook = (scenes[idx].get("title") or "") if 0 <= idx < len(scenes) else ""
+    return " ".join(str(hook or "").split())
+
+
+def hook_burned(doc: dict[str, Any], clip: dict[str, Any]) -> bool:
+    """Whether the hook is part of the clip's picture. Clips are now rendered clean and the hook is drawn
+    on when publishing; clips made before that have it burned in (as ``_render_clip`` drew it)."""
+    if "hook_burned" in clip:
+        return bool(clip["hook_burned"])
+    return bool(clip_hook(doc, clip))
+
+
+def _clip_spoken(doc: dict[str, Any], clip: dict[str, Any]) -> bool:
+    """Whether the clip has captions (the hook then opens it for 3 seconds; without them it stays)."""
+    if "spoken" in clip:
+        return bool(clip["spoken"])
+    return (doc.get("options") or {}).get("captions", "none") != "none" and clip.get("captions") != "none"
+
+
 def set_hook(qid: str, cid: str, text: str, look: Any = None) -> dict[str, Any]:
-    """Render one clip again with ``text`` as the on-screen hook of its first seconds ("" removes it),
-    in ``look`` ({kind, font, position, color}; None keeps the clip's current look)."""
+    """Keep ``text`` as the clip's hook ("" removes it), in ``look`` ({kind, font, position, color}; None
+    keeps the current look). The clip itself isn't touched: the hook is drawn on when publishing
+    (``publish_video``), so the original video isn't needed. A clip made before that has its old hook
+    in the picture: it is rendered clean once, from the original, and from then on works the same way."""
     text = " ".join(str(text or "").split())[:80]
-    return rerender(qid, cid, hook=text, look=look)
+    doc = _read(qid)
+    clip = next((c for c in doc.get("clips") or [] if c["id"] == cid), None)
+    if clip is None:
+        raise KeyError(cid)
+    if doc.get("status") == "running":
+        raise ValueError("This production is still being made — wait for it to finish.")
+    if hook_burned(doc, clip):
+        src_info = doc.get("source") or {}
+        if src_info.get("type") != "youtube":
+            try:
+                find_original(src_info)
+            except ValueError:
+                raise ValueError(
+                    f"This clip was made before hooks were added at publish time, so its current hook is part of "
+                    f"the picture. To change it this one time, OwlCut needs the original video "
+                    f"“{src_info.get('name') or 'the original file'}”: connect the drive it's on, or put it "
+                    f"back in any folder (e.g. Documents), and try again. After that, this clip's hook never needs "
+                    f"the original again.")
+        return rerender(qid, cid, hook=text, look=look)
+    for c in doc.get("clips") or []:
+        if c["id"] == cid:
+            c["hook"] = text
+            c["hook_burned"] = False                     # an older clean clip: say so, it now has a hook
+            if isinstance(look, dict):
+                c["hook_look"] = hook_look(look)
+    _write(qid, doc)
+    return _public(_read(qid))
 
 
 def current_look(doc: dict[str, Any], clip: dict[str, Any]) -> dict[str, str]:
@@ -1369,10 +1433,24 @@ def current_look(doc: dict[str, Any], clip: dict[str, Any]) -> dict[str, str]:
     return hook_look(clip.get("hook_look"), o.get("hook", DEFAULT_HOOK), o.get("accent") or "")
 
 
+def _hook_layer(doc: dict[str, Any], text: str, look: dict[str, str], until: float, work: Path,
+                fade: bool = True, start: float = 0.0) -> dict[str, Any]:
+    """The hook as ``build_ass`` draws it, placed as the clip render would place it (clear of the
+    picture's edge, the captions and the watermark)."""
+    src = doc.get("source") or {}
+    _, box = _layout_chains(int(src.get("width") or 1920), int(src.get("height") or 1080), doc["options"], "[0:v]", fps=None)
+    from backlot import branding
+    mark = branding.badge_for("clips", W, H, work / "brand", box=box)
+    marks = mark_rects(mark[0], mark[1], mark[2]) if mark else []
+    align, margin_v = hook_place(box, text, look["kind"], marks, look["position"], look["font"])
+    return {"text": text, "kind": look["kind"], "font": look["font"], "color": look["color"],
+            "until": until, "align": align, "margin_v": margin_v, "fade": fade, "start": start}
+
+
 def hook_preview_jpg(qid: str, cid: str, text: str, look: Any, width: int = 540) -> bytes:
     """A still of the finished clip with this hook drawn on it, placed as the render would place it.
-    The frame is taken after the current hook's first 3 seconds, so the old one doesn't show
-    (a clip whose hook stays on screen the whole time shows it underneath — the note says so)."""
+    The frame is taken after the first 3 seconds, so an older clip's burned-in hook doesn't show
+    (one whose hook stays on screen the whole time shows it underneath — the note says so)."""
     import tempfile
     doc = _read(qid)
     clip = next((c for c in doc.get("clips") or [] if c["id"] == cid), None)
@@ -1381,22 +1459,15 @@ def hook_preview_jpg(qid: str, cid: str, text: str, look: Any, width: int = 540)
     video = _dir(qid) / "clips" / f"{cid}.mp4"
     if not video.is_file():
         raise KeyError(cid)
-    look = hook_look(look, (doc.get("options") or {}).get("hook", DEFAULT_HOOK), (doc.get("options") or {}).get("accent") or "")
-    text = " ".join(str(text or "").split())[:80]
-    src = doc.get("source") or {}
     opts = doc["options"]
-    _, box = _layout_chains(int(src.get("width") or 1920), int(src.get("height") or 1080), opts, "[0:v]", fps=None)
-    from backlot import branding
+    look = hook_look(look, opts.get("hook", DEFAULT_HOOK), opts.get("accent") or "")
+    text = " ".join(str(text or "").split())[:80]
     with tempfile.TemporaryDirectory(prefix="owlcut-hookpv-") as tmp:
         t = Path(tmp)
-        mark = branding.badge_for("clips", W, H, t / "brand", box=box)
-        marks = mark_rects(mark[0], mark[1], mark[2]) if mark else []
         at = min(max(0.0, float(clip.get("duration") or 4) - 0.2), HOOK_SECONDS + 0.6)
         vf = f"scale={W}:{H}"
         if text:
-            align, margin_v = hook_place(box, text, look["kind"], marks, look["position"], look["font"])
-            hook = {"text": text, "kind": look["kind"], "font": look["font"], "color": look["color"],
-                    "until": 5.0, "align": align, "margin_v": margin_v, "fade": False}
+            hook = _hook_layer(doc, text, look, 5.0, t, fade=False)
             (t / "h.ass").write_text(build_ass([], "none", opts.get("accent") or ACCENTS[0], 5.0, hook), encoding="utf-8")
             vf += ",setpts=PTS-STARTPTS,ass=h.ass"
         out = t / "p.jpg"
@@ -1404,6 +1475,64 @@ def hook_preview_jpg(qid: str, cid: str, text: str, look: Any, width: int = 540)
                         "-vf", f"{vf},scale={width}:-2", "-q:v", "3", str(out)],
                        cwd=t, check=True, capture_output=True, timeout=60)
         return out.read_bytes()
+
+
+_publish_lock = threading.Lock()
+PUBLISH_DIR = "publish"                      # <production>/publish/<clip>.mp4: the clips with their hook drawn on
+
+
+def publish_video(qid: str, cid: str) -> Path:
+    """The clip as it gets posted: the saved clip with its hook drawn on (made once per hook and kept in
+    ``publish/`` until the hook or the clip changes). Without a hook, or when the hook is already part of
+    the picture, it's the saved clip itself. Only the saved clip is used — never the original video."""
+    import hashlib
+    doc = _read(qid)
+    clip = next((c for c in doc.get("clips") or [] if c["id"] == cid), None)
+    if clip is None:
+        raise KeyError(cid)
+    video = _dir(qid) / "clips" / f"{cid}.mp4"
+    if not video.is_file():
+        raise KeyError(cid)
+    text = clip_hook(doc, clip)
+    if not text or hook_burned(doc, clip):
+        return video
+    look = current_look(doc, clip)
+    spoken = _clip_spoken(doc, clip)
+    st = video.stat()
+    from backlot import branding
+    key = hashlib.sha1(json.dumps([text, look, spoken, st.st_size, st.st_mtime_ns, branding.get()],
+                                  sort_keys=True, default=str).encode()).hexdigest()
+    pub = _dir(qid) / PUBLISH_DIR
+    out, stamp = pub / f"{cid}.mp4", pub / f"{cid}.key"
+    with _publish_lock:
+        try:
+            if out.is_file() and stamp.read_text(encoding="utf-8") == key:
+                return out
+        except OSError:
+            pass
+        pub.mkdir(exist_ok=True)
+        work = pub / f"_work_{cid}"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        try:
+            dur = float(clip.get("duration") or 0) or _probe(video)["duration"] or HOOK_SECONDS
+            # after the fade from black, so the title doesn't sit on a black screen
+            start = min(branding.fade_for("clips", dur), max(0.0, dur - 0.5))
+            until = min(dur, start + HOOK_SECONDS) if spoken else dur
+            hook = _hook_layer(doc, text, look, until, work, start=start)
+            (work / "h.ass").write_text(build_ass([], "none", doc["options"].get("accent") or ACCENTS[0], dur, hook),
+                                        encoding="utf-8")
+            r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", "ass=h.ass,format=yuv420p",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "copy",
+                                "-movflags", "+faststart", "out.mp4"],
+                               cwd=work, capture_output=True, text=True, timeout=1800)
+            if r.returncode != 0 or not (work / "out.mp4").is_file():
+                raise ValueError("Couldn't add the hook to the video: " + (r.stderr or "ffmpeg failed").strip()[-300:])
+            (work / "out.mp4").replace(out)
+            stamp.write_text(key, encoding="utf-8")
+            return out
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def _window_words(qid: str, src: Path, start: float, end: float, work: Path) -> list[dict[str, Any]]:
@@ -1418,7 +1547,8 @@ def _window_words(qid: str, src: Path, start: float, end: float, work: Path) -> 
 def rerender(qid: str, cid: str, captions_off: bool = False, hook: Optional[str] = None,
              look: Any = None) -> dict[str, Any]:
     """Render one finished clip again, from the same stretch of YouTube or of the user's original file:
-    without captions (``captions_off``) and/or with a new hook (``hook``; None keeps the current one).
+    without captions (``captions_off``) and/or with a new hook text (``hook``; None keeps the current one).
+    The clip is rendered clean — the hook is only drawn on when publishing (``publish_video``).
     The new clip replaces the old one here and in OwlCutVideos. Nothing extra is kept."""
     doc = _read(qid)
     clips = doc.get("clips") or []
@@ -1431,11 +1561,7 @@ def rerender(qid: str, cid: str, captions_off: bool = False, hook: Optional[str]
     had_caps = clip.get("captions", doc["options"].get("captions")) != "none"
     if captions_off and not had_caps:
         raise ValueError("This clip has no captions.")
-    scenes = doc["options"].get("scenes") or []
-    old_hook = clip.get("hook")
-    if old_hook is None:
-        old_hook = (scenes[idx].get("title") or "") if doc["options"].get("mode") == "manual" and idx < len(scenes) else ""
-    new_hook = old_hook if hook is None else hook
+    new_hook = clip_hook(doc, clip) if hook is None else hook
     new_look = hook_look(look) if isinstance(look, dict) else clip.get("hook_look")
     if not _run_lock.acquire(blocking=False):
         raise ValueError("Another production is running — try again when it finishes.")
@@ -1447,8 +1573,6 @@ def rerender(qid: str, cid: str, captions_off: bool = False, hook: Optional[str]
         src_info = doc["source"]
         caps = "none" if captions_off or not had_caps else doc["options"].get("captions") or "none"
         opts = dict(doc["options"], captions=caps)
-        if new_hook and opts.get("hook", DEFAULT_HOOK) == "none":
-            opts["hook"] = DEFAULT_HOOK                  # the clip was made without hooks: use the default look
         start, end = float(clip["start"]), float(clip["end"])
         if src_info.get("type") == "youtube":
             src = _download_section(qid, src_info["url"], work, "section", start, end)
@@ -1459,8 +1583,9 @@ def rerender(qid: str, cid: str, captions_off: bool = False, hook: Optional[str]
             media = _probe(src)
             win_start, win_end = start, min(end, media["duration"] or end)
         words = _window_words(qid, src, win_start, win_end, work) if caps != "none" and media["audio"] else []
-        dur = _render_clip(qid, src, media, {"start": win_start, "end": win_end, "hook": new_hook,
-                                             "look": new_look}, words, opts, work, cid)
+        info: dict[str, Any] = {}
+        dur = _render_clip(qid, src, media, {"start": win_start, "end": win_end, "hook": ""},
+                           words, opts, work, cid, info)
         for ext in ("mp4", "jpg"):
             (work / f"{cid}.{ext}").replace(d / "clips" / f"{cid}.{ext}")
         ass = work / f"{cid}.ass"
@@ -1472,6 +1597,7 @@ def rerender(qid: str, cid: str, captions_off: bool = False, hook: Optional[str]
         for c in doc.get("clips") or []:
             if c["id"] == cid:
                 c.update(duration=round(dur, 2), rendered_at=time.time(), hook=new_hook, hook_look=new_look,
+                         hook_burned=False, spoken=info.get("spoken", False),
                          size=(d / "clips" / f"{cid}.mp4").stat().st_size)
                 if caps == "none":
                     c["captions"] = "none"
@@ -1500,8 +1626,8 @@ def bundle_zip(qid: str) -> Path:
     tmpdir = Path(tempfile.mkdtemp(prefix="owlcut-zip-"))
     out = tmpdir / f"{qid}.zip"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
-        for c in clips:
-            z.write(d / "clips" / f"{c['id']}.mp4", f"{c['id']} - {_slug(c.get('title') or c['id'])}.mp4")
+        for c in clips:                                  # each clip as it gets posted: with its hook
+            z.write(publish_video(qid, c["id"]), f"{c['id']} - {_slug(c.get('title') or c['id'])}.mp4")
     return out
     tmp = d / f"clips.zip.{uuid.uuid4().hex[:6]}.tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:

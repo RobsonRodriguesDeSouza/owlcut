@@ -96,22 +96,58 @@ def test_a_hook_can_be_put_on_a_finished_clip(tmp_path, monkeypatch):
     assert qc.get(qid)["status"] == "done"
     rel = library.list_saved()[0]["videos"][0]["path"]
     assert library.post_state(rel)["captions"]["hook"] == ""
-    monkeypatch.setattr(qc, "find_original", lambda info: src)
+    # the hook is kept, not burned in: the original video is never needed for it
+    monkeypatch.setattr(qc, "find_original", lambda info: pytest.fail("the original must not be needed"))
     jpg = library.hook_preview(rel, "Nobody saw this coming", {"kind": "dark", "position": "bottom"})
     assert jpg[:2] == b"\xff\xd8"                                            # a JPEG still, nothing rendered
+    doc = qc._read(qid)                                                     # a clip made before the change
+    for k in ("hook", "hook_burned", "spoken"):
+        doc["clips"][0].pop(k, None)
+    qc._write(qid, doc)
+    assert library.post_state(rel)["captions"]["hook_burned"] is False
+    clip_file = tmp_path / "quick" / qid / "clips" / "q01.mp4"
+    before = clip_file.stat().st_mtime_ns
     st = library.set_hook(rel, "Nobody saw this coming")
-    assert st["captions"]["hook"] == "Nobody saw this coming"
-    ass = (tmp_path / "quick" / qid / "clips" / "q01.ass").read_text()
-    assert "NOBODY" in ass.upper() and "Style: Hook,Arial Black" in ass       # the default look, though made with hooks off
+    assert st["captions"]["hook"] == "Nobody saw this coming" and st["captions"]["hook_burned"] is False
+    assert clip_file.stat().st_mtime_ns == before                            # the saved clip stays clean
+    assert not (tmp_path / "quick" / qid / "clips" / "q01.ass").exists()
+    # publishing draws it on: a new file, made once and reused
+    out = library.publish_path(rel)
+    assert out != library.resolve(rel) and out.parent.name == "publish" and out.stat().st_size > 0
+    assert qc._probe(out)["duration"] == pytest.approx(qc._probe(clip_file)["duration"], abs=0.2)
+    made = out.stat().st_mtime_ns
+    assert library.publish_path(rel).stat().st_mtime_ns == made
     st = library.set_hook(rel, "Nobody saw this coming", {"kind": "color", "font": "Impact", "position": "middle",
                                                           "color": "#ff2d55"})
     assert st["captions"]["look"] == {"kind": "color", "font": "Impact", "position": "middle", "color": "#FF2D55"}
-    ass = (tmp_path / "quick" / qid / "clips" / "q01.ass").read_text()
-    assert "Style: Hook,Impact,78,&H00552DFF" in ass and "\\an5" in ass
+    assert library.publish_path(rel).stat().st_mtime_ns != made              # a new look: drawn again
+    # Show in Finder shows the copy with the hook
+    library.publish_path(rel)                                                # drawn first, as the button does
+    opened = []
+    with monkeypatch.context() as m:
+        m.setattr(library.subprocess, "Popen", lambda cmd, **kw: opened.append(cmd))
+        library.reveal(rel)
+    assert opened[-1][-1].endswith("/With hook/" + library.resolve(rel).name)
     st = library.set_hook(rel, "")
     assert st["captions"]["hook"] == ""
-    assert not (tmp_path / "quick" / qid / "clips" / "q01.ass").exists()
+    assert library.publish_path(rel) == library.resolve(rel)                 # no hook: the clip itself
+    assert not (library.resolve(rel).parent / "With hook" / library.resolve(rel).name).exists()
+
+    # a clip made before this change has its hook in the picture: changing it renders it clean once
+    doc = qc._read(qid)
+    doc["clips"][0].update(hook="Old title", hook_burned=True)
+    qc._write(qid, doc)
+    assert library.post_state(rel)["captions"]["hook_burned"] is True
+    assert library.publish_path(rel) == library.resolve(rel)                 # never drawn twice
+    monkeypatch.setattr(qc, "find_original", lambda info: (_ for _ in ()).throw(ValueError("missing")))
+    with pytest.raises(ValueError, match="one time"):
+        library.set_hook(rel, "New title")
+    monkeypatch.setattr(qc, "find_original", lambda info: src)
+    st = library.set_hook(rel, "New title")
+    assert st["captions"]["hook"] == "New title" and st["captions"]["hook_burned"] is False
+    assert not (tmp_path / "quick" / qid / "clips" / "q01.ass").exists()     # rendered clean
     assert not list((tmp_path / "quick" / qid).glob("_redo_*"))
+    assert library.publish_path(rel).parent.name == "publish"
 
 
 def test_the_chosen_local_model_wins_when_installed(monkeypatch):

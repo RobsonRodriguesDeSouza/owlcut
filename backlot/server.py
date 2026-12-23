@@ -625,7 +625,8 @@ def create_app() -> FastAPI:
     @app.get("/api/quickclips/{qid}/clip/{cid}")
     async def api_quick_clip(qid: str, cid: str, download: int = 0) -> FileResponse:
         path = await asyncio.to_thread(_quick_call, quickclips.clip_path, qid, cid, "video")
-        if download:
+        if download:                                  # the downloaded file is the one to post: with its hook
+            path = await asyncio.to_thread(_quick_call, quickclips.publish_video, qid, cid)
             return FileResponse(path, media_type="video/mp4", filename=f"{qid}-{cid}.mp4")
         return FileResponse(path, media_type="video/mp4")
 
@@ -637,7 +638,7 @@ def create_app() -> FastAPI:
     @app.get("/api/quickclips/{qid}/zip")
     async def api_quick_zip(qid: str) -> FileResponse:
         path = await asyncio.to_thread(_quick_call, quickclips.bundle_zip, qid)
-        # the same clips also land in Documents/OwlCutVideos (re-created if that folder was removed)
+        # the same clips also land in Movies/OwlCutVideos (re-created if that folder was removed)
         await asyncio.to_thread(quickclips.export, qid)
         # the zip is only for this download: removed once it has been sent
         return FileResponse(path, media_type="application/zip", filename=f"{qid}.zip",
@@ -795,8 +796,9 @@ def create_app() -> FastAPI:
     @app.get("/api/saved/video")
     async def api_saved_video(path: str, download: int = 0) -> FileResponse:
         p = await asyncio.to_thread(_lib_call, library.resolve, path)
-        if download:
-            return FileResponse(p, media_type="video/mp4", filename=p.name)
+        if download:                                  # the downloaded file is the one to post: with its hook
+            final = await asyncio.to_thread(_lib_call, library.publish_path, path)
+            return FileResponse(final, media_type="video/mp4", filename=p.name)
         return FileResponse(p, media_type="video/mp4")
 
     @app.get("/api/saved/thumb")
@@ -921,7 +923,7 @@ def create_app() -> FastAPI:
         _same_origin(request)
         body = await request.json()
         rel = (body or {}).get("path")
-        path = await asyncio.to_thread(_lib_call, library.resolve, rel)
+        path = await asyncio.to_thread(_lib_call, library.publish_path, rel)    # with its hook drawn on
         res = await asyncio.to_thread(_tk_call, social_tiktok.upload_to_inbox, path)
         await asyncio.to_thread(library.mark_sent, rel, "tiktok", res["publish_id"])
         return res

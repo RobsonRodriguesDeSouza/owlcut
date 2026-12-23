@@ -198,11 +198,15 @@ function paintHooks() {
   const ideas = current.hook_ideas;
   const caps = current.captions;               // set for Local-engine clips: the hook can go on the video
   const onVideo = caps && caps.hook;
+  const burned = !!(caps && caps.hook_burned);   // an older clip: its hook is part of the picture
   box.innerHTML = "";
   const head = el("div", { class: "ph-head" }, el("strong", {}, "Hook ideas"),
-    onVideo ? el("span", { class: "ph-now" }, "On the video: ", el("b", {}, `“${caps.hook}”`)) : null);
+    onVideo ? el("span", { class: "ph-now" }, burned ? "On the video: " : "Hook: ", el("b", {}, `“${caps.hook}”`)) : null);
   box.append(head);
   const status = el("p", { class: "help ph-status", role: "status" });
+  // the player shows the clean clip; the hook is drawn on the file that gets posted
+  const pendingNote = onVideo && !burned
+    ? "The player shows the clip without the hook — it's added to the video when you download it, send it to TikTok or show it in Finder." : "";
   const busy = hookBusy === current.path;
   if (!hookEngines) {
     getJSON("/api/saved/hook-engines").then((e) => { hookEngines = e; if (current && !hookBusy) paintHooks(); }).catch(() => {});
@@ -225,21 +229,24 @@ function paintHooks() {
   };
 
   const putOnVideo = async (text, btn, look = null) => {
-    if (!text && !confirm("Remove the hook from this clip? It replaces the current video (takes about a minute).")) return;
+    if (burned && !confirm(`${text ? "Change" : "Remove"} the hook? This clip was made before hooks were added at publish time, `
+      + "so it's rendered again once, clean, from your original video (about a minute). After that, hooks on it are instant.")) return;
     const path = current.path;
     hookBusy = path;
     if (hookEdit) hookEdit.error = "";
     box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-    btn.textContent = text ? "Rendering…" : "Removing…";
-    status.textContent = caps.source === "youtube" ? "Getting this part from YouTube again and rendering — about a minute."
-      : "Rendering again from your original file — about a minute.";
+    btn.textContent = burned ? (text ? "Rendering…" : "Removing…") : "Saving…";
+    status.textContent = !burned ? "" : caps.source === "youtube" ? "Getting this part from YouTube again and rendering — about a minute."
+      : "Rendering again from your original file — about a minute (only this once).";
     try {
       const st = await send("POST", "/api/saved/set-hook", { path, text, look });
       hookBusy = "";
       if (hookEdit && hookEdit.path === path) hookEdit = null;
       if (current.path !== path) return;
-      newVideo(st);
-      toast(text ? "Hook added — this is the new video" : "Hook removed — this is the new video");
+      if (burned) newVideo(st);
+      else { current = { ...current, ...st }; paintCaps(); paintHooks(); }
+      toast(!text ? "Hook removed" : burned ? "Hook saved — the clip is clean now; the hook is added when you publish"
+        : "Hook saved — it's added to the video when you download it or send it to TikTok");
     } catch (e) {
       hookBusy = "";
       if (current.path !== path) return;
@@ -263,10 +270,11 @@ function paintHooks() {
       : "Transcribing the speech, measuring the sound and writing the hooks on this Mac — about a minute.")
       : "Listens to the speech and the sound of this clip, scores its first seconds and writes 3 hooks with different angles.";
     box.append(enginePicker(busy), btn, status);
+    if (!busy && pendingNote) status.textContent = pendingNote;
     if (caps && !busy) {
       box.append(el("div", { class: "ph-foot" },
         el("button", { type: "button", class: "btn small", onclick: () => edit(onVideo ? caps.hook : "") }, onVideo ? "✎ Edit the hook" : "✎ Write my own hook"),
-        onVideo ? el("button", { type: "button", class: "btn small ghost", onclick: (ev) => putOnVideo("", ev.currentTarget) }, "Remove the hook from the video") : null));
+        onVideo ? el("button", { type: "button", class: "btn small ghost", onclick: (ev) => putOnVideo("", ev.currentTarget) }, "Remove the hook") : null));
     }
     return;
   }
@@ -292,7 +300,7 @@ function paintHooks() {
     const actions = el("div", { class: "ph-act" });
     if (caps) {
       const put = el("button", { type: "button", class: "btn small primary", disabled: isOn || busy ? "" : null,
-        onclick: () => edit(h.text) }, isOn ? "On the video ✓" : "Put on video…");
+        onclick: () => edit(h.text) }, isOn ? (burned ? "On the video ✓" : "Chosen ✓") : "Use this hook…");
       actions.append(put);
     }
     actions.append(
@@ -318,8 +326,9 @@ function paintHooks() {
   if (caps) foot.append(el("button", { type: "button", class: "btn small ghost", disabled: busy ? "" : null,
     onclick: () => edit(onVideo ? caps.hook : "") }, onVideo ? "✎ Edit the hook" : "✎ Write my own"));
   if (onVideo) foot.append(el("button", { type: "button", class: "btn small ghost", disabled: busy ? "" : null,
-    onclick: (ev) => putOnVideo("", ev.currentTarget) }, "Remove the hook from the video"));
+    onclick: (ev) => putOnVideo("", ev.currentTarget) }, "Remove the hook"));
   if (!caps) status.textContent = "This video wasn't made with the Local engine, so the hook can't be burned in — add it in the app's text tool, or to the caption.";
+  else if (pendingNote) status.textContent = pendingNote;
   box.append(foot, status);
 }
 
@@ -387,7 +396,7 @@ function hookEditor(caps, status, putOnVideo, busy) {
   font.style.fontFamily = `'${look.font}'`;
   font.addEventListener("change", () => { look.font = font.value; font.style.fontFamily = `'${font.value}'`; refresh(); });
   const go = el("button", { type: "button", class: "btn small primary", disabled: busy || !ed.text.trim() ? "" : null,
-    onclick: (ev) => putOnVideo(ed.text.trim(), ev.currentTarget, { ...look }) }, "Put on video");
+    onclick: (ev) => putOnVideo(ed.text.trim(), ev.currentTarget, { ...look }) }, caps.hook_burned ? "Put on video" : "Save hook");
   const cancel = el("button", { type: "button", class: "btn small ghost", disabled: busy ? "" : null,
     onclick: () => { hookEdit = null; pvSeq++; paintHooks(); } }, "Cancel");
   refresh(0);
@@ -402,12 +411,17 @@ function hookEditor(caps, status, putOnVideo, busy) {
         el("div", { class: "ph-field" }, el("span", {}, "Font"), font),
         el("div", { class: "ph-field" }, el("span", {}, "Position"),
           segOf("phPos", o.positions || [], look.position, (v) => { look.position = v; refresh(); })),
-        el("p", { class: "help ph-ed-note" }, caps.has_captions
-          ? "Shows for the first 3 seconds. Putting it on renders the clip again (about a minute) — captions and watermark stay."
-          : "With no captions it stays on screen the whole clip. Putting it on renders the clip again (about a minute)."),
+        el("p", { class: "help ph-ed-note" }, (caps.has_captions
+          ? "Shows for the first 3 seconds. " : "With no captions it stays on screen the whole clip. ")
+          + (caps.hook_burned
+            ? "This clip was made before hooks were added at publish time: saving renders it again once, clean, from your original video (about a minute)."
+            : "It's added when you download the video or send it to TikTok — the saved clip stays clean, so you can change it any time.")),
         ed.error ? el("p", { class: "ph-err", role: "alert" }, ed.error) : null,
         el("div", { class: "ph-act" }, go, cancel))));
 }
+
+// a hook that is drawn on when the video is downloaded or sent (takes a few seconds the first time)
+const hookPending = () => !!(current && current.captions && current.captions.hook && !current.captions.hook_burned);
 
 let saveTimer = null;
 async function save(patch, quiet = true, p = platform) {
@@ -487,17 +501,22 @@ function paintPost() {
     document.body.append(a);
     a.click();
     a.remove();
-    toast(copied
-      ? "Caption copied · video downloading — AirDrop it to your phone, then + in the app and paste"
-      : "Video downloading — copy the caption by hand (the clipboard was blocked)");
+    toast((hookPending() ? "Adding the hook — the download starts in a few seconds · " : "")
+      + (copied
+        ? "Caption copied · video downloading — AirDrop it to your phone, then + in the app and paste"
+        : "Video downloading — copy the caption by hand (the clipboard was blocked)"));
   });
   act.append(...[
     tkInbox ? null : quick,                       // with TikTok connected the video goes by Send to TikTok
     el("button", { type: "button", class: "btn small", onclick: () => copy(postText(now()), "Text") },
       platform === "shorts" ? "Copy description + hashtags" : "Copy caption + hashtags"),
     titleIn ? el("button", { type: "button", class: "btn small", onclick: () => copy(titleIn.value, "Title") }, "Copy title") : null,
-    tkInbox ? null : el("a", { class: "btn small", href: `/api/saved/video?path=${enc(current.path)}&download=1`, download: current.name }, "Download video"),
-    tkInbox ? null : el("button", { type: "button", class: "btn small", onclick: () => send("POST", "/api/saved/reveal", { path: current.path }).catch((x) => toast(x.message)) }, "Show in Finder"),
+    tkInbox ? null : el("a", { class: "btn small", href: `/api/saved/video?path=${enc(current.path)}&download=1`, download: current.name,
+      onclick: () => { if (hookPending()) toast("Adding the hook — the download starts in a few seconds"); } }, "Download video"),
+    tkInbox ? null : el("button", { type: "button", class: "btn small", onclick: () => {
+      if (hookPending()) toast("Adding the hook — Finder opens in a few seconds, in the “With hook” folder");
+      send("POST", "/api/saved/reveal", { path: current.path }).catch((x) => toast(x.message));
+    } }, "Show in Finder"),
     el("label", { class: `use posted${e.posted ? " on" : ""}` }, posted, el("span", {}, "Posted")),
   ].filter(Boolean));
   posted.addEventListener("change", () => posted.parentElement.classList.toggle("on", posted.checked));
@@ -553,7 +572,7 @@ function paintTikTok(act, now) {
     const rel = current.path;
     const post = current.posts.tiktok;
     btn.disabled = true;
-    line.textContent = "Uploading to TikTok…";
+    line.textContent = hookPending() ? "Adding the hook and uploading to TikTok…" : "Uploading to TikTok…";
     copy(postText(now()), "Caption");
     try {
       const r = await fetch("/api/saved/tiktok", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: rel }) });

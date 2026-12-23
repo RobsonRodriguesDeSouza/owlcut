@@ -14,7 +14,7 @@ same image the videos get.
 Where it applies:
   * Local clips and rankings: burned in during their own FFmpeg render.
   * Agent productions (AI videos, agent clips): a branded copy is made when the
-    video is mirrored into ~/Documents/OwlCutVideos (cached in .backlot/branded/).
+    video is mirrored into ~/Movies/OwlCutVideos (cached in .backlot/branded/).
 """
 
 from __future__ import annotations
