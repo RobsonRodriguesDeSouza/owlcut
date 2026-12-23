@@ -4,4 +4,4 @@
 
 - Esta pasta guarda sempre **um único PDF**, o mais recente. A cada atualização do produto, o guia é revisado, ganha uma linha no "Histórico de versões" e o PDF aqui é substituído.
 - O PDF é gerado a partir de `guia-fonte.html` (HTML → PDF A4 pelo Chromium). O documento no Claude Docs (https://claude.ai/artifact/Vj5s8mcGdwzTyZ4sp4q8va) ainda está na versão 1.0.
-- Versão atual: 1.3 (25/11/2026).
+- Versão atual: 1.4 (22/12/2026).

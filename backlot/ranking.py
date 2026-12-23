@@ -529,7 +529,7 @@ def start_render(rid: str) -> dict[str, Any]:
 
 
 def export(rid: str):
-    """Mirror the final video into ~/Documents/OwlCutVideos/RankingVideos/<title>_<date-time>/."""
+    """Mirror the final video into ~/Movies/OwlCutVideos/RankingVideos/<title>_<date-time>/."""
     from backlot import exports
     try:
         d = _dir(rid)

@@ -638,7 +638,7 @@ def create_app() -> FastAPI:
     @app.get("/api/quickclips/{qid}/zip")
     async def api_quick_zip(qid: str) -> FileResponse:
         path = await asyncio.to_thread(_quick_call, quickclips.bundle_zip, qid)
-        # the same clips also land in Documents/OwlCutVideos (re-created if that folder was removed)
+        # the same clips also land in Movies/OwlCutVideos (re-created if that folder was removed)
         await asyncio.to_thread(quickclips.export, qid)
         # the zip is only for this download: removed once it has been sent
         return FileResponse(path, media_type="application/zip", filename=f"{qid}.zip",

@@ -98,13 +98,13 @@ function renderStatus() {
   if (running) clockTimer = setInterval(tick, 1000);
 }
 
-// Where these clips live in Documents/OwlCutVideos (saved after every render and on every zip download).
+// Where these clips live in Movies/OwlCutVideos (saved after every render and on every zip download).
 let savedFor = null;
 function paintSaved(info, msg, cls = "") {
   const row = $("savedRow");
   row.hidden = false;
   row.className = `quick-saved ${cls}`;
-  $("savedText").textContent = msg || (info && info.folder ? `Saved to ${info.shown}` : "Not in Documents/OwlCutVideos yet.");
+  $("savedText").textContent = msg || (info && info.folder ? `Saved to ${info.shown}` : "Not in Movies/OwlCutVideos yet.");
   $("savedText").title = (info && info.folder) || "";
   $("savedOpen").hidden = !(info && info.folder);
   $("savedSave").hidden = !!(info && info.folder) || doc.status === "running";

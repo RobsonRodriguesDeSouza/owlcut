@@ -36,7 +36,7 @@
 <body>
 
 <h1>OwlCut — Guia de uso</h1>
-<div class="meta"><span class="chip">Versão 1.3 · 25/11/2026</span><span class="chip">Clips · Ranking · Publish · Settings</span></div>
+<div class="meta"><span class="chip">Versão 1.4 · 22/12/2026</span><span class="chip">Clips · Ranking · Publish · Settings</span></div>
 
 <h2>Visão geral</h2>
 <p>O OwlCut transforma vídeos longos em conteúdo vertical para redes sociais. Tudo roda no seu computador, em <code>http://127.0.0.1:4750</code>.</p>
@@ -51,7 +51,7 @@
   <li><b>Publish</b>: reúne os vídeos prontos, prepara título, legenda e hashtags por rede e envia ao TikTok como rascunho.</li>
   <li><b>Settings</b>: marca d'água, transições e a conexão com o TikTok.</li>
 </ul>
-<p>Todo vídeo terminado também é salvo em <b>Documents/OwlCutVideos</b>, numa pasta por produção.</p>
+<p>Todo vídeo terminado também é salvo em <b>Movies/OwlCutVideos</b>, numa pasta por produção.</p>
 <p>A interface do app está em inglês. Este guia usa os nomes dos botões como aparecem na tela.</p>
 
 <h2>Antes de começar</h2>
@@ -122,7 +122,7 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
   <li>Clique em <b>Cut the clips locally</b>. A página mostra as etapas: baixando, transcrevendo, escolhendo os cortes e renderizando. Pode fechar a aba, porque o trabalho continua. <b>Cancel</b> para no ponto em que está e mantém os cortes que já ficaram prontos.</li>
   <li>Em <b>Your clips</b>, cada corte tem player, nota e transcrição. Os botões:
     <ul>
-      <li><b>Download all (.zip)</b> baixa tudo e também salva os vídeos em Documents/OwlCutVideos;</li>
+      <li><b>Download all (.zip)</b> baixa tudo e também salva os vídeos em Movies/OwlCutVideos;</li>
       <li><b>Save to OwlCutVideos</b> salva sem baixar;</li>
       <li><b>Open folder</b> abre a pasta no Finder.</li>
     </ul>
@@ -210,20 +210,21 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
 </ul>
 <p>Tudo salva sozinho enquanto você edita.</p>
 
-<h2>Onde ficam os vídeos: Documents/OwlCutVideos<span class="new">NOVO</span></h2>
-<p>Todo vídeo terminado é copiado para <b>~/Documents/OwlCutVideos</b>, numa pasta por produção com o título e a data:</p>
+<h2>Onde ficam os vídeos: Movies/OwlCutVideos<span class="new">NOVO</span></h2>
+<p>Todo vídeo terminado é copiado para <b>~/Movies/OwlCutVideos</b>, numa pasta por produção com o título e a data. A pasta fica em <b>Filmes</b>, e não em Documentos, porque o iCloud Drive sincroniza a Mesa e os Documentos: assim nenhum vídeo sobe para o iCloud.</p>
 <div class="tree">OwlCutVideos/
 ├── AIvideos/        vídeos do New video
 ├── Clips/           Quick clips e clips do agente
 │   └── Quick clips — &lt;Título&gt;_2026-11-23_17-40/
 │       ├── 01 - &lt;frase do corte&gt;.mp4
+│       ├── With hook/        cópia com o hook, criada pelo Show in Finder
 │       └── Publishing kit/   vídeos com marca d'água, textos, capas, CHECKLIST.txt
 └── RankingVideos/   vídeos do Ranking</div>
 <ul>
   <li>As cópias são clones do APFS: não ocupam espaço extra até você editar o arquivo.</li>
   <li>Os arquivos aparecem normalmente no Finder.</li>
   <li>Se você apagar a pasta, o OwlCut a recria no próximo download ou no próximo <b>Save to OwlCutVideos</b>.</li>
-  <li>Para mudar o local, defina <code>OWLCUT_OUTPUT_DIR</code> no <code>.env</code>.</li>
+  <li>Para mudar o local, defina <code>OWLCUT_OUTPUT_DIR</code> no <code>.env</code>. Evite pastas dentro de Documentos ou da Mesa, que vão para o iCloud.</li>
 </ul>
 
 <h2>Publish: preparar e postar</h2>
@@ -244,6 +245,16 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
   </li>
   <li>Na aba TikTok, se a conta estiver conectada, aparece o botão <b>Send to TikTok</b> (veja abaixo).</li>
 </ol>
+
+<h3>Hooks: o título dos primeiros segundos<span class="new">NOVO</span></h3>
+<p>O hook é a frase que aparece em cima do vídeo no começo, para prender quem está rolando o feed. Ele vale para clipes do motor Local.</p>
+<ul>
+  <li><b>Analyse and suggest 3 hooks</b> escuta a fala e o som do clipe, dá uma nota para os primeiros segundos e escreve 3 hooks com ângulos diferentes. Escolha quem escreve: <b>Local · free</b> (no Mac, pelo Ollama) ou <b>Claude · sharper</b> (usa o seu plano do Claude).</li>
+  <li><b>Use this hook…</b> ou <b>Write my own</b> abre o editor: texto, fundo, cor, fonte e posição, com uma prévia do clipe que muda a cada ajuste. <b>Save hook</b> guarda o hook na hora.</li>
+  <li>Com legendas, o hook fica nos 3 primeiros segundos. Sem legendas, fica o clipe inteiro.</li>
+</ul>
+<p>O clipe salvo fica sempre limpo. O hook só é desenhado no vídeo quando ele sai do OwlCut: no download, no <b>Send to TikTok</b>, no <b>Show in Finder</b> (na pasta <b>With hook</b>) e no <b>Download all (.zip)</b>. Leva alguns segundos na primeira vez; depois fica pronto até você mudar o hook. Por isso dá para trocar o hook quantas vezes quiser sem o vídeo original. O player da janela mostra o clipe sem o hook; para ver como fica, use a prévia do editor.</p>
+<p>Clipes feitos antes da versão 1.4 que já têm um hook trazem o título gravado na imagem. Para trocá-lo, o OwlCut precisa do vídeo original uma única vez, para refazer o clipe limpo. Depois disso, ele funciona como os novos.</p>
 
 <h3>AI agent clips (kit de postagem)</h3>
 <p>Para produções do motor AI agent, o kit (<code>/publish/&lt;produção&gt;</code>) mostra cada clip com os campos de texto por rede. O agente escreve um primeiro rascunho, e as suas edições nunca são apagadas.</p>
@@ -345,12 +356,15 @@ make owlcut         # inicia o app em http://127.0.0.1:4750</pre>
   <tr><td>“Claude Code CLI was not found”</td><td>Instale e faça login no Claude Code, defina <code>OPENMONTAGE_CLAUDE_BIN</code> ou use o motor Local.</td></tr>
   <tr><td>Legendas ou títulos somem; erro de drawtext</td><td>Instale o FFmpeg completo: <code>brew install ffmpeg-full</code>.</td></tr>
   <tr><td>“The OwlCut server restarted during this turn”</td><td>Abra a produção e envie <code>continue</code>.</td></tr>
+  <tr><td>Hook: “The original video … wasn't found”</td><td>Só acontece ao trocar o hook de um clipe feito antes da versão 1.4. Conecte o HD em que o vídeo original está, ou copie-o para qualquer pasta do Mac sem mudar o nome, e tente de novo.</td></tr>
+  <tr><td>O Mac fica lento ou trava ao gerar as ideias de hook</td><td>O modo <b>Local · free</b> carrega um modelo de vários GB na memória. Feche o que estiver pesado (Docker, por exemplo), use <b>Claude · sharper</b> ou um modelo menor com <code>OWLCUT_HOOK_MODEL</code> no <code>.env</code>.</td></tr>
 </table>
 
-<h2>Histórico de versões</h2>
+<h2 style="break-before: page">Histórico de versões</h2>
 <p>Cada melhoria do OwlCut ganha uma linha aqui, com a mais recente no topo.</p>
 <table>
   <tr><th>Data</th><th>Versão</th><th>O que mudou</th></tr>
+  <tr><td>22/12/2026</td><td>1.4</td><td>Hooks: o clipe é salvo limpo e o hook é desenhado só ao publicar (download, Send to TikTok, Show in Finder e zip), então trocar o hook não precisa mais do vídeo original. Os vídeos prontos passam para <b>~/Movies/OwlCutVideos</b>, fora do iCloud. Nova seção sobre hooks no guia.</td></tr>
   <tr><td>25/11/2026</td><td>1.3</td><td>Quick clips: modo <b>I'll choose the scenes</b>, para marcar as cenas no player e cortar só elas (do YouTube, baixa só os trechos). O vídeo original passa a ser apagado ao terminar. No Publish, botão <b>Copy caption + download</b>. Hashtags digitadas sem espaço agora são separadas.</td></tr>
   <tr><td>24/11/2026</td><td>1.2</td><td>Quick clips: novo enquadramento <b>Zoom</b> para vídeos horizontais, com três intensidades (1:1, 4:5 e 3:4). Agora é o padrão do Automatic, e a prévia de Settings mostra esse layout.</td></tr>
   <tr><td>24/11/2026</td><td>1.1</td><td>Novidades:

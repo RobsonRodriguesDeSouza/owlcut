@@ -652,7 +652,7 @@ class JobManager:
                 job["status"] = "waiting"
             self._save(job)
         self._log(job_id, {"kind": "status", "text": job["status"]})
-        # mirror whatever is rendered so far into ~/Documents/OwlCutVideos
+        # mirror whatever is rendered so far into ~/Movies/OwlCutVideos
         from backlot import exports
         exports.export_project(job["project_id"], job.get("kind") or "video", job.get("title") or "", job.get("created_at"))
 

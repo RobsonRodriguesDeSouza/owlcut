@@ -159,7 +159,7 @@ function renderKit() {
   renderProgress();
 }
 
-// The kit, unzipped, in Documents/OwlCutVideos/Clips/<Title>_<date>/Publishing kit/ —
+// The kit, unzipped, in Movies/OwlCutVideos/Clips/<Title>_<date>/Publishing kit/ —
 // also done on every zip download. Re-saving refreshes it with the latest text.
 let saving = null;
 function saveKit() {

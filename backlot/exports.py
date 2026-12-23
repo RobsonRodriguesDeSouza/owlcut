@@ -1,6 +1,6 @@
 """Finished videos, mirrored into a folder the user owns.
 
-Every finished output also appears under ``~/Documents/OwlCutVideos``
+Every finished output also appears under ``~/Movies/OwlCutVideos``
 (override with ``OWLCUT_OUTPUT_DIR``), one folder per production:
 
     OwlCutVideos/
@@ -47,7 +47,8 @@ def root() -> Path:
             raw = _dotenv_value("OWLCUT_OUTPUT_DIR")
         except Exception:
             raw = None
-    return Path(raw).expanduser() if raw else Path.home() / "Documents" / "OwlCutVideos"
+    # Movies, not Documents: iCloud Drive syncs Desktop & Documents, and these videos must not go up to it
+    return Path(raw).expanduser() if raw else Path.home() / "Movies" / "OwlCutVideos"
 
 
 def safe_name(text: str, max_len: int = 60) -> str:

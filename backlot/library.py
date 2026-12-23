@@ -1,4 +1,4 @@
-"""Everything saved in Documents/OwlCutVideos, ready to post.
+"""Everything saved in Movies/OwlCutVideos, ready to post.
 
 Lists the productions OwlCut mirrored into the output folder (see ``exports``),
 serves their videos and covers, and keeps, per video and per social network,

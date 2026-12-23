@@ -199,7 +199,7 @@ def get(qid: str) -> dict[str, Any]:
 
 
 def export(qid: str):
-    """Mirror the rendered clips into ~/Documents/OwlCutVideos/Clips/<title>_<date-time>/."""
+    """Mirror the rendered clips into ~/Movies/OwlCutVideos/Clips/<title>_<date-time>/."""
     from backlot import exports
     try:
         d = _dir(qid)
