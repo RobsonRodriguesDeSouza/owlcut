@@ -132,15 +132,15 @@ def caption_state(rel: str) -> Optional[dict[str, Any]]:
         doc = quickclips._read(hit[0])
         clip = next(c for c in doc.get("clips") or [] if c["id"] == hit[1])
         has = doc["options"].get("captions", "none") != "none" and clip.get("captions") != "none"
-        idx = doc["clips"].index(clip)
-        scenes = doc["options"].get("scenes") or []
-        hook = clip.get("hook")
-        if hook is None:
-            hook = (scenes[idx].get("title") or "") if doc["options"].get("mode") == "manual" and idx < len(scenes) else ""
+        hook = quickclips.clip_hook(doc, clip)
+        burned = quickclips.hook_burned(doc, clip)
         return {"has_captions": has, "source": (doc.get("source") or {}).get("type") or "", "hook": hook,
                 "look": quickclips.current_look(doc, clip),
-                # the hook stays on screen the whole clip when there are no captions
-                "hook_stays": bool(hook) and not has}
+                # older clips: the hook is part of the picture (changing it needs the original once);
+                # newer ones are clean and get the hook when they're downloaded or sent
+                "hook_burned": burned,
+                # a burned-in hook that stays on screen the whole clip shows under the editor's preview
+                "hook_stays": burned and bool(hook) and not has}
     except (KeyError, OSError, ValueError, StopIteration):
         return None
 
@@ -174,7 +174,24 @@ def set_hook(rel: str, text: str, look: Any = None) -> dict[str, Any]:
         raise ValueError("A hook can only be put on clips made with the Local engine.")
     from backlot import quickclips
     quickclips.set_hook(*hit, text, look)
+    path = resolve(rel)
+    (path.parent / WITH_HOOK_DIR / path.name).unlink(missing_ok=True)   # made again when it's next shown
     return post_state(rel)
+
+
+def publish_path(rel: str) -> Path:
+    """The file to post for a saved video: with its hook drawn on, for a local quick clip that has one."""
+    path = resolve(rel)
+    hit = quick_clip_for(rel)
+    if not hit:
+        return path
+    from backlot import quickclips
+    try:
+        out = quickclips.publish_video(*hit)
+    except KeyError:
+        return path                                   # the app's own copy is gone: post the saved one
+    # without a hook to add it's the app's own copy of this same clip: the saved file is the one to post
+    return out if out.parent.name == quickclips.PUBLISH_DIR else path
 
 
 def hook_preview(rel: str, text: str, look: Any = None) -> bytes:
@@ -341,9 +358,22 @@ def thumb(rel: str) -> Path:
     raise KeyError("no frame")
 
 
+WITH_HOOK_DIR = "With hook"
+
+
 def reveal(rel: str) -> bool:
-    """Select the file in Finder (the server runs on the user's own Mac)."""
+    """Select the file in Finder (the server runs on the user's own Mac). A clip with a hook to add is
+    shown as it gets posted: a copy with the hook, in the "With hook" folder next to it."""
     path = resolve(rel)
+    final = publish_path(rel)
+    if final != path:
+        dest = path.parent / WITH_HOOK_DIR / path.name
+        dest.parent.mkdir(exist_ok=True)
+        exports._place(final, dest)
+        if dest.is_file():
+            path = dest
+    else:
+        (path.parent / WITH_HOOK_DIR / path.name).unlink(missing_ok=True)   # no hook any more: no stale copy
     if shutil.which("open"):
         subprocess.Popen(["open", "-R", str(path)])
         return True

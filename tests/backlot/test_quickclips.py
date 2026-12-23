@@ -245,6 +245,9 @@ def test_manual_scenes_from_an_upload(tmp_path, monkeypatch):
     doc = qc.get(qid)
     assert doc["status"] == "done", doc.get("error")
     assert [(c["title"], c["start"], c["duration"]) for c in doc["clips"]] == [("First", 2.0, 4.0), ("Scene 2", 20.0, 3.0)]
+    # the scene title is kept as the hook, drawn on only when publishing: the clip itself is clean
+    assert [(c["hook"], c["hook_burned"]) for c in doc["clips"]] == [("First", False), ("", False)]
+    assert not list((qc.QUICK_DIR / qid / "clips").glob("*.ass"))
     for c in doc["clips"]:
         probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                                 str(qc.clip_path(qid, c["id"]))], capture_output=True, text=True).stdout
